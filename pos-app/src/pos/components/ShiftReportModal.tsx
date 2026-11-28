@@ -36,7 +36,7 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
       });
       const res = await printShiftReport(payload);
       if (res.success) {
-        setPrintStatus('✓ Printed to LAN Thermal Printer (192.168.18.195:9191)');
+        setPrintStatus('✓ Printed to Main Receipt Printer');
       } else {
         setPrintStatus(`⚠️ Print failed: ${res.error}`);
       }

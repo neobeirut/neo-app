@@ -1,6 +1,7 @@
 import { getDrawerTerminalAliases } from './shiftCashBridge';
 import { loadShiftReportingPeriod } from './shiftReportingPeriod';
 import { loadShiftPaymentOrders } from './shiftPaymentOrders';
+import { loadBranchPrinterConfig, dispatchPhysicalPrintJobs } from './ticketRoutingService';
 import { api } from '../../api/client';
 import { supabase, getGlobalRestaurantId } from '../../api/supabase';
 import type { ShiftCashRecord } from './shiftCashBridge';
@@ -470,6 +471,7 @@ export function generateShiftReportPrintPayload(params: {
     reportType,
     isXReport: Boolean(isXReport),
     shiftId: shift.id,
+    branchId: shift.branch_id || null,
     branch: shift.branch,
     cashier: shift.user_name,
     terminal: shift.terminal_id || 'TERM-1',
@@ -510,14 +512,44 @@ export function generateShiftReportPrintPayload(params: {
 }
 
 /**
- * Sends formatted report to LAN print server (192.168.18.195:9191).
+ * Sends formatted shift report to the branch Main receipt printer via the
+ * standard POS print bridge / cloud queue (never the kitchen printer).
  */
 export async function printShiftReport(printPayload: any): Promise<{ success: boolean; error?: string }> {
   try {
+    const branchConfig = await loadBranchPrinterConfig(printPayload?.branchId || undefined);
+    const mainPrinter = branchConfig.mainBillPrinter;
+
+    if (mainPrinter) {
+      const reportTitle = printPayload?.reportType || (printPayload?.isXReport ? 'X REPORT' : 'SHIFT CLOSE REPORT');
+      const res = await dispatchPhysicalPrintJobs([
+        {
+          printer: mainPrinter,
+          section_key: 'Main',
+          ticket_type: 'receipt',
+          ticket_payload: {
+            ...printPayload,
+            title: reportTitle
+          },
+          items: [],
+          idempotency_key: `shift_report_${printPayload?.shiftId || 'manual'}_${printPayload?.isXReport ? 'x' : 'close'}_${Date.now()}`
+        }
+      ]);
+
+      const firstResult = res.results?.[0];
+      if (res.success || firstResult?.error === 'HTTPS cloud mode: queue directly to pos_print_jobs') {
+        return { success: true };
+      }
+      return { success: false, error: firstResult?.error || 'Main receipt printer unreachable' };
+    }
+
     const res = await fetch(`${PRINT_SERVER_URL}/print`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(printPayload)
+      body: JSON.stringify({
+        job_type: 'shift_report',
+        content: printPayload
+      })
     });
     if (res.ok) {
       return { success: true };

@@ -8,14 +8,17 @@ import type {
   MergeTableParams
 } from './types';
 
-import { COMMERCE_API_BASE } from '../config';
+import { COMMERCE_API_BASE, HAS_COMMERCE_API } from '../config';
 
 /**
  * RECONCILE PENDING TABLE SYNCS (Phase 4.1 Hardening):
  * Survives browser refresh. Reconciles sessions where sync_status = 'requires_retry'
  * or status = 'opening' with commerce_client_order_token.
+ * Disabled in standalone FLOW POS mode (HAS_COMMERCE_API === false) so legacy /api/pos/orders
+ * proxies can never overwrite Supabase table sessions with unrelated external order IDs.
  */
 export async function reconcilePendingTableSyncs(branchId: string): Promise<void> {
+  if (!HAS_COMMERCE_API) return;
   try {
     const { data: pendingSessions, error } = await supabase
       .from('pos_table_sessions')
@@ -144,6 +147,9 @@ export async function loadPendingTableSyncs(branchId: string): Promise<PendingTa
  * Implements Rule 11: Table Reconciliation Manager Visibility.
  */
 export async function retrySessionSync(sessionId: string): Promise<{ success: boolean; error?: string }> {
+  if (!HAS_COMMERCE_API) {
+    return { success: false, error: 'External commerce sync is disabled in standalone FLOW POS mode.' };
+  }
   try {
     const { data: session, error } = await supabase
       .from('pos_table_sessions')
@@ -544,9 +550,32 @@ export async function openTableSession(
           if (!s || s.status === 'closed' || s.status === 'cancelled') continue;
 
           if (s.commerce_order_id) {
-            sessionId = s.id;
-            orderId = Number(s.commerce_order_id);
-            break;
+            // Verify the referenced order actually exists and is still open in Supabase pos_orders
+            const { data: liveOrd } = await supabase
+              .from('pos_orders')
+              .select('id, status')
+              .eq('id', Number(s.commerce_order_id))
+              .maybeSingle();
+            const liveStatus = String(liveOrd?.status || '').toLowerCase();
+            const isOpenOrder = Boolean(
+              liveOrd &&
+              liveStatus &&
+              !['completed', 'cancelled', 'canceled', 'closed', 'voided', 'paid', 'delivered'].includes(liveStatus)
+            );
+            if (isOpenOrder) {
+              sessionId = s.id;
+              orderId = Number(s.commerce_order_id);
+              break;
+            } else {
+              // Heal stale/ghost commerce_order_id (e.g. non-existent or already-closed order)
+              await supabase
+                .from('pos_table_sessions')
+                .update({ commerce_order_id: null, status: 'opening' })
+                .eq('id', s.id);
+              sessionId = s.id;
+              orderId = null;
+              break;
+            }
           } else {
             // Reusable open session without order
             sessionId = s.id;
@@ -666,8 +695,8 @@ export async function transferTable(
         .eq('id', params.commerceOrderId);
     }
 
-    // 3. Update OVRLOAD table_label snapshot (if commerce order exists)
-    if (params.commerceOrderId) {
+    // 3. Update OVRLOAD table_label snapshot (only when external commerce API is enabled)
+    if (HAS_COMMERCE_API && params.commerceOrderId) {
       try {
         const res = await fetch(`${COMMERCE_API_BASE}/api/pos/orders/${params.commerceOrderId}/status`, {
           method: 'PATCH',
@@ -737,8 +766,8 @@ export async function mergeTables(
       .update({ version: newVersion })
       .eq('id', params.sessionId);
 
-    // Update OVRLOAD table_label snapshot to reflect merge (if commerce order exists)
-    if (params.commerceOrderId) {
+    // Update OVRLOAD table_label snapshot to reflect merge (only when external commerce API is enabled)
+    if (HAS_COMMERCE_API && params.commerceOrderId) {
       const mergedLabel = `${params.primaryTableCode} + ${params.secondaryTableCode}`;
       try {
         const res = await fetch(`${COMMERCE_API_BASE}/api/pos/orders/${params.commerceOrderId}/status`, {
@@ -800,7 +829,7 @@ export async function changeGuestCount(
       })
       .eq('id', sessionId);
 
-    if (commerceOrderId) {
+    if (HAS_COMMERCE_API && commerceOrderId) {
       try {
         const res = await fetch(`${COMMERCE_API_BASE}/api/pos/orders/${commerceOrderId}/status`, {
           method: 'PATCH',
@@ -884,7 +913,7 @@ export async function closeTableSession(
 
     // Verify order balance is resolved (if order exists)
     if (commerceOrderId) {
-      if (!COMMERCE_API_BASE) {
+      if (!HAS_COMMERCE_API || !COMMERCE_API_BASE) {
         const { getFinancialSummary } = await import('../payments/paymentService');
         const fin = await getFinancialSummary(Number(commerceOrderId));
         if (!fin.success) {
@@ -1276,14 +1305,47 @@ export async function getOrCreateTableAndSession(params: {
 
     if (activeLink && activeLink.session) {
       const sess: any = activeLink.session;
-      const resolvedOrderId = sess.commerce_order_id || (activeDirectOrder ? activeDirectOrder.id : null);
-      if (activeDirectOrder && !sess.commerce_order_id) {
+      let resolvedOrderId: number | null = activeDirectOrder ? activeDirectOrder.id : null;
+
+      if (sess.commerce_order_id) {
+        if (activeDirectOrder && Number(activeDirectOrder.id) === Number(sess.commerce_order_id)) {
+          resolvedOrderId = activeDirectOrder.id;
+        } else {
+          // Verify that sess.commerce_order_id actually exists and is still open in Supabase pos_orders
+          const { data: verifiedOrder } = await supabase
+            .from('pos_orders')
+            .select('id, status')
+            .eq('id', Number(sess.commerce_order_id))
+            .maybeSingle();
+          const vStatus = String(verifiedOrder?.status || '').toLowerCase();
+          const isVerifiedOpen = Boolean(
+            verifiedOrder &&
+            vStatus &&
+            !['completed', 'cancelled', 'canceled', 'closed', 'voided', 'paid', 'delivered'].includes(vStatus)
+          );
+          if (isVerifiedOpen) {
+            resolvedOrderId = Number(sess.commerce_order_id);
+          } else {
+            // Heal ghost/stale commerce_order_id on the session
+            console.warn(`[tableService] Healing stale commerce_order_id=${sess.commerce_order_id} on session ${sess.id}`);
+            supabase
+              .from('pos_table_sessions')
+              .update({
+                commerce_order_id: resolvedOrderId,
+                status: resolvedOrderId ? 'occupied' : 'opening'
+              })
+              .eq('id', sess.id)
+              .then(() => {});
+          }
+        }
+      } else if (activeDirectOrder) {
         supabase
           .from('pos_table_sessions')
           .update({ commerce_order_id: activeDirectOrder.id, status: 'occupied' })
           .eq('id', sess.id)
-          .then();
+          .then(() => {});
       }
+
       return {
         success: true,
         table: targetTable,
@@ -1291,7 +1353,7 @@ export async function getOrCreateTableAndSession(params: {
         orderId: resolvedOrderId,
         guestCount: sess.guest_count || activeDirectOrder?.guest_count || targetTable.capacity || 2,
         waiterName: sess.assigned_waiter_name_snapshot || activeDirectOrder?.waiter_name || params.waiterName || 'Staff',
-        isExistingOccupied: true,
+        isExistingOccupied: Boolean(resolvedOrderId),
         isNewlyCreated: false
       };
     }

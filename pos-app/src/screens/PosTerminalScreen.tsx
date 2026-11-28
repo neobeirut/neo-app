@@ -3947,26 +3947,36 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
       await handlePrint(preCheckPayload);
 
-      // Mark bill as already printed so settling/closing does not reprint
-      if (ord?.id) billPrintedKeysRef.current.add(`order:${ord.id}`);
-      if (table.current_session_id) billPrintedKeysRef.current.add(`session:${table.current_session_id}`);
-      if (table.table_code) billPrintedKeysRef.current.add(`table:${table.table_code}`);
+      const ordStatusLower = String(ord?.status || '').toLowerCase();
+      const isAlreadyFinalized = ['completed', 'paid', 'closed', 'delivered', 'cancelled', 'canceled', 'voided'].includes(ordStatusLower);
 
-      // Transition table session to bill_requested
-      if (table.current_session_id) {
-        await requestBill(table.current_session_id);
-      }
+      if (!isAlreadyFinalized) {
+        // Mark bill as already printed so settling/closing does not reprint
+        if (ord?.id) billPrintedKeysRef.current.add(`order:${ord.id}`);
+        if (table.current_session_id) billPrintedKeysRef.current.add(`session:${table.current_session_id}`);
+        if (table.table_code) billPrintedKeysRef.current.add(`table:${table.table_code}`);
 
-      // Update pos_orders to note bill was printed
-      if (ord?.id) {
-        await supabase
-          .from('pos_orders')
-          .update({
-            status: 'bill_requested',
-            special_instructions: ord.special_instructions ? `${ord.special_instructions} [BILL_PRINTED]` : '[BILL_PRINTED]',
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', ord.id);
+        // Transition table session to bill_requested
+        if (table.current_session_id) {
+          await requestBill(table.current_session_id);
+        }
+
+        // Update pos_orders to note bill was printed (never downgrade completed/closed/cancelled orders)
+        if (ord?.id) {
+          const existingInst = String(ord.special_instructions || '');
+          const nextInst = existingInst.includes('[BILL_PRINTED]')
+            ? existingInst
+            : (existingInst ? `${existingInst} [BILL_PRINTED]` : '[BILL_PRINTED]');
+          await supabase
+            .from('pos_orders')
+            .update({
+              status: 'bill_requested',
+              special_instructions: nextInst,
+              updated_at: new Date().toISOString()
+            })
+            .eq('id', ord.id)
+            .not('status', 'in', '(completed,paid,closed,delivered,cancelled,canceled,voided)');
+        }
       }
 
       setReprintSuccessMsg(`Bill printed for Table ${table.table_code}! Staff notified.`);
@@ -4051,7 +4061,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         await requestBill(activeTableContext.sessionId);
       }
 
-      // Update pos_orders so Orders Hub & table status show Bill Printed
+      // Update pos_orders so Orders Hub & table status show Bill Printed (never downgrade completed/closed/cancelled orders)
       if (orderId) {
         await supabase
           .from('pos_orders')
@@ -4060,7 +4070,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
             special_instructions: '[BILL_PRINTED]',
             updated_at: new Date().toISOString()
           })
-          .eq('id', orderId);
+          .eq('id', orderId)
+          .not('status', 'in', '(completed,paid,closed,delivered,cancelled,canceled,voided)');
       }
 
       setReprintSuccessMsg(`Bill printed for Table ${tableCode}! Order remains open for payment.`);
@@ -5832,6 +5843,23 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                   const staffUser = activeCashier || user;
                   if (!hasPosPermission(staffUser, 'print_bill')) {
                     alert(`⚠️ Your assigned role (${staffUser?.role || 'Staff'}) does not have permission to print customer bills.`);
+                    return;
+                  }
+                  const isOrderCancelled =
+                    order.statusGroup === 'CANCELLED' ||
+                    ['cancelled', 'canceled', 'voided'].includes(String(order.rawStatus || '').toLowerCase()) ||
+                    ['cancelled', 'canceled', 'voided'].includes(String(order.rawOrder?.status || '').toLowerCase());
+                  if (isOrderCancelled) {
+                    alert("This order is canceled and cannot be billed.");
+                    return;
+                  }
+                  const isOrderCompleted =
+                    order.statusGroup === 'COMPLETED' ||
+                    ['completed', 'paid', 'closed', 'delivered'].includes(String(order.rawStatus || '').toLowerCase()) ||
+                    ['completed', 'paid', 'closed', 'delivered'].includes(String(order.rawOrder?.status || '').toLowerCase());
+                  if (isOrderCompleted) {
+                    // Already completed: reprint as *** REPRINTED RECEIPT *** without changing status to bill_requested
+                    handleReprintOrder(order.rawOrder);
                     return;
                   }
                   const tableCode = order.tableLabel || (order.customerName ? order.customerName.replace(/^Table\s*/i, '') : '1');

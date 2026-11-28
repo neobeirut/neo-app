@@ -1,4 +1,4 @@
-import { canHoldPreviousPm, loadShiftHandover, handoverMessage } from './shiftHandoverPolicy';
+import { canHoldPreviousPm, loadShiftHandover, handoverMessage, overdueHandoverCutoff } from './shiftHandoverPolicy';
 import { loadShiftReportingPeriod } from './shiftReportingPeriod';
 import { loadPreparingOrders, pendingPreparation, businessDay } from './preparingOrders';
 import { supabase, getGlobalRestaurantId } from '../../api/supabase';
@@ -470,7 +470,8 @@ export async function holdShiftForManagerAudit(
     const { data: previous, error: previousError } = await supabase.from('shift_cash').select('*').eq('id', params.shiftId).eq('restaurant_id', getGlobalRestaurantId()).single();
     if (previousError || !previous) throw new Error(previousError?.message || 'Previous shift not found.');
     if (!canHoldPreviousPm(previous)) return { success: false, error: 'Only a previous-day PM shift can be held during AM opening. AM shifts must be closed.' };
-    const handover = await loadShiftHandover(previous.branch_id, previous.restaurant_id);
+    const handoverCutoff = overdueHandoverCutoff(previous);
+    const handover = await loadShiftHandover(previous.branch_id, previous.restaurant_id, handoverCutoff, previous.concept_id || undefined);
     if (handover.blocked) return { success: false, error: handoverMessage(handover) };
     const nowIso = new Date().toISOString();
     const noteText = params.notes
@@ -964,12 +965,10 @@ export async function openShift(params: OpenShiftParams): Promise<{ success: boo
       if (latest?.length && latest[0].status !== 'closed') return { success: false, error: 'The previous shift must be closed before PM can open.' };
     }
 
-    // Morning (AM) shift cannot open if any open tables or unscheduled open orders remain.
-    // Afternoon (PM) shift can open and accept open tables or orders carried over from AM.
-    if (defaultShift === 'AM') {
-      const handover = await loadShiftHandover(params.branchId || params.branchIdentifier, targetRestaurantId, undefined, params.conceptId);
-      if (handover.blocked) return { success: false, error: handoverMessage(handover) };
-    }
+    // Do NOT block AM opening when no shift is open: blocking AM while open tables/orders exist
+    // creates an unrecoverable deadlock (tables cannot be settled without an open shift, and shift
+    // cannot open while tables are open). Opening AM lets any carried-over or morning tables settle
+    // cleanly inside today's AM shift.
     if (defaultShift === 'AM' && eligibility.allowedShift !== 'AM') {
       return { success: false, error: "Today's AM shift is already closed. Open the PM shift instead." };
     }
@@ -1063,9 +1062,13 @@ export async function closeShift(params: CloseShiftParams): Promise<{ success: b
     const isAmShift = String(savedShift.shift || '').toUpperCase() === 'AM';
     // At night (PM close), all open tables and unscheduled orders must be closed (only scheduled orders may remain open).
     // Morning (AM) shift may close with open tables/orders so the afternoon (PM) shift can continue them.
+    // For a previous-day overdue PM shift, scope the handover check to entities created before today
+    // so tables/orders opened this morning do not deadlock closing yesterday's shift.
     if (!isDeliveryConcept && !isAmShift) {
       const period = await loadShiftReportingPeriod(savedShift, await getDrawerTerminalAliases(savedShift.branch_id || params.branchId, savedShift.terminal_id));
-      const handover = await loadShiftHandover(savedShift.branch_id || params.branchId, savedShift.restaurant_id, period.endTime, resolvedConceptId);
+      const overdueCutoff = overdueHandoverCutoff(savedShift);
+      const handoverBefore = overdueCutoff && overdueCutoff < period.endTime ? overdueCutoff : period.endTime;
+      const handover = await loadShiftHandover(savedShift.branch_id || params.branchId, savedShift.restaurant_id, handoverBefore, resolvedConceptId);
       if (handover.blocked) return { success: false, error: handoverMessage(handover) };
     }
 

@@ -1,9 +1,25 @@
 import { supabase, getGlobalRestaurantId } from '../../api/supabase';
 import { businessDay, loadPreparingOrders, pendingPreparation } from './preparingOrders';
+import { dayStart } from './shiftReportingPeriod';
 
 export function canHoldPreviousPm(shift: any, now = new Date()) {
   const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Beirut', hour: '2-digit', hourCycle: 'h23' }).format(now));
   return shift?.status === 'open' && shift.shift === 'PM' && String(shift.date).slice(0, 10) < businessDay(now) && hour < 16;
+}
+
+/**
+ * When resolving an overdue shift from a previous business day (date < today),
+ * only open tables/orders created BEFORE today's Beirut business day start belong
+ * to that previous shift. Tables/orders opened today belong to today's shift and
+ * must not deadlock closing/holding yesterday's shift.
+ */
+export function overdueHandoverCutoff(shift: any, now = new Date()): string | undefined {
+  const shiftDate = String(shift?.date || '').slice(0, 10);
+  const today = businessDay(now);
+  if (shiftDate && today && shiftDate < today) {
+    return new Date(dayStart(today)).toISOString();
+  }
+  return undefined;
 }
 
 export async function loadShiftHandover(

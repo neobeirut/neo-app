@@ -419,7 +419,7 @@ export function normalizePosRole(roleStr?: string | null): PosRoleName {
   if (clean.includes('admin') || clean.includes('owner')) return 'administrator';
   if (clean.includes('manager') || clean.includes('gm') || clean.includes('incharge')) return 'manager';
   if (clean.includes('supervisor') || clean.includes('lead') || clean.includes('captain') || clean.includes('headwaiter')) return 'floor_supervisor';
-  if (clean.includes('cashier') || clean.includes('cash') || clean.includes('billing') || clean === 'user' || clean === 'staff' || clean === 'pos' || clean === 'operator') return 'cashier';
+  if (clean.includes('cashier') || clean.includes('cash') || clean.includes('billing')) return 'cashier';
   if (clean.includes('runner') || clean.includes('busser') || clean.includes('barback') || clean.includes('commis')) return 'runner';
   if (clean.includes('waiter') || clean.includes('waitress') || clean.includes('server') || clean.includes('steward')) return 'waiter';
   return 'waiter';

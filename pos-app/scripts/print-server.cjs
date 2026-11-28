@@ -972,11 +972,15 @@ async function processPrintJob(jobPayload, source = 'cloud') {
     });
   }
 
+  const content = jobPayload.content || jobPayload;
+  const isShiftReport = Boolean(content.reportType || jobPayload.job_type === 'shift_report' || content.isXReport !== undefined);
+  const isBillOrReceipt = Boolean(content.isCustomerBill || jobPayload.job_type === 'receipt' || jobPayload.job_type === 'bill' || jobPayload.job_type === 'pre_check');
+
   let printerInfo = jobPayload.printer || {};
   const destinationKey = (jobPayload.destination || jobPayload.section_key || '').toLowerCase();
 
   if (!printerInfo.host && !printerInfo.ip_address && !printerInfo.windows_printer_name) {
-    if (jobPayload.job_type === 'receipt' || jobPayload.job_type === 'bill' || jobPayload.job_type === 'pre_check' || jobPayload.content?.isCustomerBill) {
+    if (isBillOrReceipt || isShiftReport) {
       printerInfo = adminSettings.mainReceiptPrinter || {};
     } else if (destinationKey) {
       const route = adminSettings.routes.find(r => r.section_key.toLowerCase() === destinationKey);
@@ -1002,12 +1006,11 @@ async function processPrintJob(jobPayload, source = 'cloud') {
   }
   const paperWidth = Number(printerInfo.paper_width_mm) || 80;
 
-  const content = jobPayload.content || jobPayload;
   let formattedData = '';
 
-  if (content.reportType || jobPayload.job_type === 'shift_report' || content.isXReport !== undefined) {
+  if (isShiftReport) {
     formattedData = formatShiftReport(content, paperWidth);
-  } else if (content.isCustomerBill || jobPayload.job_type === 'receipt' || jobPayload.job_type === 'bill' || jobPayload.job_type === 'pre_check') {
+  } else if (isBillOrReceipt) {
     formattedData = await formatCustomerBill(content, paperWidth);
   } else if (content.isKitchenTicket || jobPayload.job_type === 'prep_ticket' || content.type === 'kitchen_chit' || content.type === 'test_chit' || jobPayload.job_type === 'cancellation') {
     formattedData = formatPreparationTicket(content, paperWidth);
@@ -1027,11 +1030,9 @@ async function processPrintJob(jobPayload, source = 'cloud') {
   }
 
   // Fallback to Fallback Printer if primary fails
-  const isBillOrReceipt = content.isCustomerBill || jobPayload.job_type === 'receipt' || jobPayload.job_type === 'bill' || jobPayload.job_type === 'pre_check';
-
   if (!result.success && adminSettings.fallbackPrinter && adminSettings.fallbackPrinter.id !== printerInfo.id) {
-    if (isBillOrReceipt) {
-      console.warn(`[PrintServer] Main receipt printer failed (${result.error}). Will NOT fallback customer bill to kitchen printer.`);
+    if (isBillOrReceipt || isShiftReport) {
+      console.warn(`[PrintServer] Main receipt printer failed (${result.error}). Will NOT fallback ${isShiftReport ? 'shift report' : 'customer bill'} to kitchen printer.`);
     } else {
       const fb = adminSettings.fallbackPrinter;
       console.warn(`[PrintServer] Primary printer failed. Failing over to Fallback "${fb.name}" (${fb.ip_address})...`);

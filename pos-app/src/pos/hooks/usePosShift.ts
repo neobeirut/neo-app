@@ -26,10 +26,35 @@ export function usePosShift(
   const [isManagerHeldShiftsModalOpen, setIsManagerHeldShiftsModalOpen] = useState(false);
   const [heldShifts, setHeldShifts] = useState<ShiftCashRecord[]>([]);
   const [reportModalMode, setReportModalMode] = useState<'X' | 'CLOSE'>('X');
+  const [clockTick, setClockTick] = useState(0);
+
+  // Re-evaluate overdue status periodically and when the window regains focus
+  // so a terminal left logged in overnight detects an overdue shift before morning tables are opened.
+  useEffect(() => {
+    if (!activeShift) return;
+    const tick = () => setClockTick((n) => n + 1);
+    const interval = setInterval(tick, 60_000);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') tick();
+    };
+    if (typeof window !== 'undefined') window.addEventListener('focus', tick);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(interval);
+      if (typeof window !== 'undefined') window.removeEventListener('focus', tick);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [activeShift?.id]);
 
   const isOverdue = useMemo(() => {
     return Boolean(activeShift && isShiftOverdue(activeShift));
-  }, [activeShift]);
+  }, [activeShift, clockTick]);
+
+  useEffect(() => {
+    if (isOverdue) {
+      setIsOverdueModalOpen(true);
+    }
+  }, [isOverdue]);
 
   const refreshHeldShifts = useCallback(async () => {
     try {

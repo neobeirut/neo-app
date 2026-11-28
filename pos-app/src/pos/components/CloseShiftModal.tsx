@@ -1,6 +1,6 @@
 import { updateDirectOrderStatus } from '../services/posOrderService';
 import { loadShiftPaymentOrders } from '../services/shiftPaymentOrders';
-import { canHoldPreviousPm, loadShiftHandover, handoverMessage } from '../services/shiftHandoverPolicy';
+import { canHoldPreviousPm, loadShiftHandover, handoverMessage, overdueHandoverCutoff } from '../services/shiftHandoverPolicy';
 import { isScheduledCarryover } from '../services/preparingOrders';
 import { loadShiftReportingPeriod, shiftReportingPeriod } from '../services/shiftReportingPeriod';
 import { loadPreparingOrders, pendingPreparation, isFutureScheduled, businessDay } from '../services/preparingOrders';
@@ -165,7 +165,10 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     const refresh = async () => {
       setCheckingPreparation(true);
       try {
-        const rows = await loadPreparingOrders(shift?.branch_id || branchId, externalBranchId, shift?.restaurant_id, (await loadShiftReportingPeriod(s, await getDrawerTerminalAliases(s.branch_id || branchId, s.terminal_id || terminalId))).endTime, s.concept_id);
+        const periodEnd = (await loadShiftReportingPeriod(s, await getDrawerTerminalAliases(s.branch_id || branchId, s.terminal_id || terminalId))).endTime;
+        const overdueCutoff = overdueHandoverCutoff(s);
+        const prepBefore = overdueCutoff && overdueCutoff < periodEnd ? overdueCutoff : periodEnd;
+        const rows = await loadPreparingOrders(shift?.branch_id || branchId, externalBranchId, shift?.restaurant_id, prepBefore, s.concept_id);
         if (!cancelled) { setPreparingOrders(rows); setPreparingCheckError(null); }
       } catch (error: any) { if (!cancelled) setPreparingCheckError(error.message); }
       finally { if (!cancelled) setCheckingPreparation(false); }
@@ -277,14 +280,16 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
         return isOrderPaidInAdvance(o);
       };
 
-      // 2. Query active table sessions
+      // 2. Query active table sessions (for previous-day shifts, exclude tables opened today)
+      const overdueCutoff = overdueHandoverCutoff(shift);
+      const entityCutoff = overdueCutoff && overdueCutoff < period.endTime ? overdueCutoff : period.endTime;
       const { data: sessionData, error: sessionError } = await supabase
         .from('pos_table_sessions')
         .select(`
           id, branch_id, commerce_order_id, guest_count, status, opened_at,
           tables:pos_table_session_tables(table:pos_tables(table_code), is_primary)
         `)
-        .in('status', ['opening', 'occupied', 'bill_requested', 'closing']).eq('restaurant_id', restaurantId).in('branch_id', branchIds).lt('opened_at', period.endTime);
+        .in('status', ['opening', 'occupied', 'bill_requested', 'closing']).eq('restaurant_id', restaurantId).in('branch_id', branchIds).lt('opened_at', entityCutoff);
       if (sessionError) throw new Error(sessionError.message);
 
       const activeSessions = (sessionData || []).filter((s: any) => {
@@ -341,7 +346,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
         .in('status', ['held', 'preparing', 'pending', 'open', 'new', 'confirmed', 'ready', 'paid'])
         .eq('restaurant_id', restaurantId)
         .in('branch_id', branchIds)
-        .lt('created_at', period.endTime);
+        .lt('created_at', entityCutoff);
 
       if (isDeliveryConcept) {
         ordersQuery = ordersQuery.eq('concept_id', shift?.concept_id);
@@ -357,7 +362,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
           .in('status', ['held', 'preparing', 'pending', 'open', 'new', 'confirmed', 'ready', 'paid'])
           .eq('restaurant_id', restaurantId)
           .in('branch_id', branchIds)
-          .lt('created_at', period.endTime);
+          .lt('created_at', entityCutoff);
         ordersData = retryQuery.data;
         ordersError = retryQuery.error;
       }

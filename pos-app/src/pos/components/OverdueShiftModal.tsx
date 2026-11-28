@@ -1,4 +1,4 @@
-import { canHoldPreviousPm, loadShiftHandover, handoverMessage } from '../services/shiftHandoverPolicy';
+import { canHoldPreviousPm, loadShiftHandover, handoverMessage, overdueHandoverCutoff } from '../services/shiftHandoverPolicy';
 import React, { useState, useEffect } from 'react';
 import type { ShiftCashRecord } from '../services/shiftCashBridge';
 import { AlertTriangle, Clock, Lock, ArrowRight, PauseCircle, CheckCircle2, DollarSign, Calendar, User, ShieldAlert } from 'lucide-react';
@@ -38,7 +38,7 @@ export const OverdueShiftModal: React.FC<OverdueShiftModalProps> = ({
   useEffect(() => {
     if (!isOpen || !shift) return;
     let cancelled = false; setChecking(true); setHandover(null); setCheckError(''); setMode('CHOICE');
-    loadShiftHandover(shift.branch_id || '', shift.restaurant_id).then(result => { if (!cancelled) setHandover(result); })
+    loadShiftHandover(shift.branch_id || '', shift.restaurant_id, overdueHandoverCutoff(shift), shift.concept_id || undefined).then(result => { if (!cancelled) setHandover(result); })
       .catch(error => { if (!cancelled) setCheckError(error.message); }).finally(() => { if (!cancelled) setChecking(false); });
     return () => { cancelled = true; };
   }, [isOpen, shift?.id, refresh]);

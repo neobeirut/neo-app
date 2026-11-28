@@ -291,16 +291,29 @@ export async function executeHoldSyncNow(p: any): Promise<{ success: boolean; or
     !String(heldOrderId).startsWith('local-')
   );
 
+  let updatedExisting = false;
   if (hasRealHeldId) {
     const res = await updateDirectOrderStatus(heldOrderId, {
       subtotal: orderPayload.subtotal,
       total: orderPayload.total,
       items: orderPayload.items
     });
-    if (!res.success) {
-      throw new Error(res.error || 'Failed to update held order');
+    if (res.success) {
+      updatedExisting = true;
+    } else {
+      const errLower = String(res.error || '').toLowerCase();
+      // If the referenced order ID does not exist in Supabase (e.g. stale/ghost ID),
+      // fall back to creating or merging onto the table's real active order instead of dropping items.
+      if (errLower.includes('order not found') || errLower.includes('pgrst116') || errLower.includes('0 rows')) {
+        console.warn(`[BackgroundSync] Held order #${heldOrderId} not found in Supabase; falling back to create/merge.`);
+        finalOrderId = undefined;
+      } else {
+        throw new Error(res.error || 'Failed to update held order');
+      }
     }
-  } else {
+  }
+
+  if (!updatedExisting) {
     // Guard against duplicate open orders for the same dine-in table
     let existingTableOrder: any = null;
     if (isDineIn && orderPayload?.table_label) {

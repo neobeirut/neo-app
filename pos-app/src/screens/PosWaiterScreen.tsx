@@ -245,7 +245,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
   }, [commerceBranchLink, currentUser]);
 
   // FLOW Shift Cash State & Bridge
-  const { activeShift, isShiftOpen } = usePosShift(
+  const { activeShift, isShiftOpen, isOverdueShift } = usePosShift(
     branchName,
     currentUser?.name || 'Waiter',
     undefined, // Waiters inherit the branch's active open shift
@@ -1644,7 +1644,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
             cashierName={currentUser?.name || 'Waiter'}
             isShiftOpen={isShiftOpen}
             activeShift={activeShift}
-            canOpenNewTables={hasPosPermission(currentUser, 'open_table')}
+            canOpenNewTables={isShiftOpen && !isOverdueShift && hasPosPermission(currentUser, 'open_table')}
             isTableAdmin={isCurrentUserManager}
             onOpenOrderInCart={handleOpenTableOrder}
             onFloorTablesLoaded={setFloorTables}
