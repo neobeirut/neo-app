@@ -394,7 +394,7 @@ export const printerApi = {
 
   batchAssignProductSections: async (
     productIds: number[], 
-    section: string, 
+    section: string | null, 
     override?: 'PRINT' | 'NO_PRINT' | null,
     user?: any
   ): Promise<{ success: boolean; error?: string }> => {

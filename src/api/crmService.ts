@@ -1430,6 +1430,35 @@ export const crmService = {
     return { ...data, concept_id: updates.concept_id || (data as any)?.concept_id } as Product;
   },
 
+  async bulkUpdateProductKitchenStation(
+    productIds: number[],
+    preparationSection: string | null
+  ): Promise<void> {
+    if (productIds.length === 0) return;
+    const restaurantId = getActiveRestaurantId();
+    const { error } = await supabase
+      .from('products')
+      .update({ preparation_section: preparationSection })
+      .eq('restaurant_id', restaurantId)
+      .in('id', productIds);
+    if (error) throw error;
+  },
+
+  async bulkUpdateCategoryKitchenStation(
+    categoryId: number,
+    preparationSection: string | null
+  ): Promise<number> {
+    const restaurantId = getActiveRestaurantId();
+    const { data, error } = await supabase
+      .from('products')
+      .update({ preparation_section: preparationSection })
+      .eq('restaurant_id', restaurantId)
+      .eq('category_id', categoryId)
+      .select('id');
+    if (error) throw error;
+    return (data || []).length;
+  },
+
   async deleteProduct(id: number): Promise<void> {
     const { error } = await supabase
       .from('products')

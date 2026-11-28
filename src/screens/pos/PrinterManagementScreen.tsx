@@ -80,6 +80,7 @@ export default function PrinterManagementScreen({ user, permissions }: PrinterMa
   const [batchOverride, setBatchOverride] = useState<'INHERIT' | 'PRINT' | 'NO_PRINT'>('INHERIT');
   const [coverageFilter, setCoverageFilter] = useState<'all' | 'routed' | 'no_print' | 'unassigned'>('all');
   const [coverageSearch, setCoverageSearch] = useState('');
+  const [selectedSectionFilter, setSelectedSectionFilter] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
 
   // Notifications
@@ -265,15 +266,16 @@ export default function PrinterManagementScreen({ user, permissions }: PrinterMa
     setActionLoading(true);
     try {
       const overrideVal = batchOverride === 'INHERIT' ? null : batchOverride;
+      const stationVal = batchSection ? batchSection : null;
       const res = await printerApi.batchAssignProductSections(
         Array.from(selectedProductIds),
-        batchSection,
+        stationVal,
         overrideVal,
         user
       );
 
       if (res.success) {
-        showToast('success', `Assigned ${selectedProductIds.size} products to ${batchSection}!`);
+        showToast('success', `Assigned ${selectedProductIds.size} products to ${stationVal || 'Auto-detect from Category'}!`);
         setSelectedProductIds(new Set());
         await loadData();
       } else {
@@ -286,18 +288,33 @@ export default function PrinterManagementScreen({ user, permissions }: PrinterMa
     }
   };
 
-  // Unique Categories for Coverage Tab Filter
-  const productCategories = useMemo(() => {
+  // Unique Menu Sections for Coverage Tab Filter
+  const productSections = useMemo(() => {
     const set = new Set<string>();
     coverageData.products.forEach(p => {
-      if (p.category_name) set.add(p.category_name);
+      set.add(p.category_section || 'Unassigned');
     });
     return Array.from(set).sort();
   }, [coverageData.products]);
 
+  // Unique Categories for Coverage Tab Filter (scoped by selected Section)
+  const productCategories = useMemo(() => {
+    const set = new Set<string>();
+    coverageData.products.forEach(p => {
+      const sec = p.category_section || 'Unassigned';
+      if (selectedSectionFilter !== 'all' && sec !== selectedSectionFilter) return;
+      if (p.category_name) set.add(p.category_name);
+    });
+    return Array.from(set).sort();
+  }, [coverageData.products, selectedSectionFilter]);
+
   // Filtered Products for Coverage Tab
   const filteredProducts = useMemo(() => {
     return coverageData.products.filter(p => {
+      const sec = p.category_section || 'Unassigned';
+      if (selectedSectionFilter !== 'all' && sec !== selectedSectionFilter) {
+        return false;
+      }
       if (selectedCategory !== 'all' && p.category_name !== selectedCategory) {
         return false;
       }
@@ -309,7 +326,7 @@ export default function PrinterManagementScreen({ user, permissions }: PrinterMa
       if (coverageFilter === 'routed') return !p.is_unassigned && !p.is_no_print;
       return true;
     });
-  }, [coverageData.products, coverageFilter, coverageSearch, selectedCategory]);
+  }, [coverageData.products, coverageFilter, coverageSearch, selectedSectionFilter, selectedCategory]);
 
   const toggleSelectAllProducts = () => {
     if (selectedProductIds.size === filteredProducts.length) {
@@ -934,6 +951,45 @@ export default function PrinterManagementScreen({ user, permissions }: PrinterMa
                 />
               </div>
 
+              {/* Section Filter Dropdown */}
+              <div className="flex items-center bg-slate-50 border border-slate-300 rounded-2xl px-3 py-1.5">
+                <Layers size={14} className="text-slate-400 mr-2 shrink-0" />
+                <span className="text-xs font-bold text-slate-500 mr-1.5 shrink-0">Section:</span>
+                <select
+                  value={selectedSectionFilter}
+                  onChange={(e) => {
+                    setSelectedSectionFilter(e.target.value);
+                    setSelectedCategory('all');
+                    setSelectedProductIds(new Set());
+                  }}
+                  className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer max-w-[160px] truncate"
+                >
+                  <option value="all">All Sections ({coverageData.products.length})</option>
+                  {productSections.map(sec => {
+                    const count = coverageData.products.filter(p => (p.category_section || 'Unassigned') === sec).length;
+                    return (
+                      <option key={sec} value={sec}>
+                        {sec} ({count})
+                      </option>
+                    );
+                  })}
+                </select>
+                {selectedSectionFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSectionFilter('all');
+                      setSelectedCategory('all');
+                      setSelectedProductIds(new Set());
+                    }}
+                    className="ml-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    title="Clear section filter"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+
               {/* Category Filter Dropdown */}
               <div className="flex items-center bg-slate-50 border border-slate-300 rounded-2xl px-3 py-1.5">
                 <Filter size={14} className="text-slate-400 mr-2 shrink-0" />
@@ -946,9 +1002,14 @@ export default function PrinterManagementScreen({ user, permissions }: PrinterMa
                   }}
                   className="bg-transparent text-xs font-bold text-slate-900 focus:outline-none cursor-pointer max-w-[170px] truncate"
                 >
-                  <option value="all">All Categories ({coverageData.products.length})</option>
+                  <option value="all">
+                    All Categories ({coverageData.products.filter(p => selectedSectionFilter === 'all' || (p.category_section || 'Unassigned') === selectedSectionFilter).length})
+                  </option>
                   {productCategories.map(cat => {
-                    const count = coverageData.products.filter(p => p.category_name === cat).length;
+                    const count = coverageData.products.filter(p =>
+                      p.category_name === cat &&
+                      (selectedSectionFilter === 'all' || (p.category_section || 'Unassigned') === selectedSectionFilter)
+                    ).length;
                     return (
                       <option key={cat} value={cat}>
                         {cat} ({count})
@@ -1023,6 +1084,7 @@ export default function PrinterManagementScreen({ user, permissions }: PrinterMa
                   onChange={(e) => setBatchSection(e.target.value)}
                   className="bg-white border border-amber-300 rounded-xl px-2.5 py-1 text-xs font-bold text-slate-800 focus:outline-none"
                 >
+                  <option value="">Auto-detect from Category</option>
                   <option value="Kitchen">Kitchen</option>
                   <option value="Bar">Bar</option>
                   <option value="Pastry">Pastry</option>
@@ -1086,7 +1148,14 @@ export default function PrinterManagementScreen({ user, permissions }: PrinterMa
                         />
                       </td>
                       <td className="py-3 px-4 font-black text-slate-900">{p.name}</td>
-                      <td className="py-3 px-4 text-slate-600 font-medium">{p.category_name}</td>
+                      <td className="py-3 px-4 text-slate-600 font-medium">
+                        <div>{p.category_name}</div>
+                        {p.category_section && (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                            {p.category_section}
+                          </span>
+                        )}
+                      </td>
                       <td className="py-3 px-4 font-bold text-slate-800">
                         <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-100 border border-slate-200">
                           {p.resolved_section}

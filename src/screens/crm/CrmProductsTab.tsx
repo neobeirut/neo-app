@@ -4,7 +4,7 @@ import {
   ShoppingBag, Search, Plus, Edit2, Trash2, CheckCircle, 
   XCircle, Clock, Tag, Sliders, RefreshCw, X, Image as ImageIcon,
   Grid, List, Download, Upload, FileSpreadsheet, AlertTriangle, Layers,
-  Smartphone, Store
+  Smartphone, Store, ChefHat, CheckSquare
 } from 'lucide-react';
 import { crmService } from '../../api/crmService';
 import { api } from '../../api/client';
@@ -186,11 +186,90 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
   const [newCategoryName, setNewCategoryName] = useState('');
   const [newCategorySection, setNewCategorySection] = useState('Bistro');
   const [savingCategory, setSavingCategory] = useState(false);
+  const [categoryStationTarget, setCategoryStationTarget] = useState<string>('Kitchen');
+  const [applyingCategoryStation, setApplyingCategoryStation] = useState(false);
+  const [categoryStationMsg, setCategoryStationMsg] = useState('');
+
+  // Bulk Kitchen Station Selection State
+  const [selectedProductIds, setSelectedProductIds] = useState<Set<number>>(new Set());
+  const [bulkKitchenStation, setBulkKitchenStation] = useState<string>('Kitchen');
+  const [applyingBulkStation, setApplyingBulkStation] = useState(false);
+  const [bulkStationFeedback, setBulkStationFeedback] = useState<string | null>(null);
+
+  const KITCHEN_STATION_OPTIONS = [
+    { value: '', label: 'Auto-detect from Category' },
+    { value: 'Kitchen', label: 'Kitchen' },
+    { value: 'Bar', label: 'Bar' },
+    { value: 'Pastry', label: 'Pastry' },
+    { value: 'Bakery', label: 'Bakery' },
+    { value: 'Store', label: 'Store / Retail (No-Prep)' },
+  ];
+
+  const toggleSelectProduct = (id: number) => {
+    setSelectedProductIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allDisplayedSelected = displayedProducts.length > 0 && displayedProducts.every(p => selectedProductIds.has(p.id));
+
+  const toggleSelectAllDisplayed = () => {
+    if (allDisplayedSelected) {
+      setSelectedProductIds(new Set());
+    } else {
+      setSelectedProductIds(new Set(displayedProducts.map(p => p.id)));
+    }
+  };
+
+  const handleBulkApplyKitchenStation = async () => {
+    const ids = Array.from(selectedProductIds);
+    if (ids.length === 0) return;
+    setApplyingBulkStation(true);
+    setBulkStationFeedback(null);
+    try {
+      const stationVal = bulkKitchenStation ? bulkKitchenStation : null;
+      await crmService.bulkUpdateProductKitchenStation(ids, stationVal);
+      setProducts(prev =>
+        prev.map(p => selectedProductIds.has(p.id) ? { ...p, preparation_section: stationVal } : p)
+      );
+      const label = stationVal || 'Auto-detect from Category';
+      setBulkStationFeedback(`Updated Kitchen Station to "${label}" for ${ids.length} product${ids.length === 1 ? '' : 's'}.`);
+      setSelectedProductIds(new Set());
+      setTimeout(() => setBulkStationFeedback(null), 5000);
+    } catch (err: any) {
+      alert('Failed to update kitchen station in bulk: ' + err.message);
+    } finally {
+      setApplyingBulkStation(false);
+    }
+  };
+
+  const handleApplyCategoryKitchenStation = async () => {
+    if (!editingCategory) return;
+    setApplyingCategoryStation(true);
+    setCategoryStationMsg('');
+    try {
+      const stationVal = categoryStationTarget ? categoryStationTarget : null;
+      const updatedCount = await crmService.bulkUpdateCategoryKitchenStation(editingCategory.id, stationVal);
+      setProducts(prev =>
+        prev.map(p => p.category_id === editingCategory.id ? { ...p, preparation_section: stationVal } : p)
+      );
+      const label = stationVal || 'Auto-detect from Category';
+      setCategoryStationMsg(`Updated ${updatedCount} product${updatedCount === 1 ? '' : 's'} in "${editingCategory.name}" to ${label}.`);
+    } catch (err: any) {
+      alert('Failed to update category kitchen station: ' + err.message);
+    } finally {
+      setApplyingCategoryStation(false);
+    }
+  };
 
   const openNewCategoryModal = () => {
     setEditingCategory(null);
     setNewCategoryName('');
     setNewCategorySection('Bistro');
+    setCategoryStationMsg('');
     setIsCategoryModalOpen(true);
   };
 
@@ -198,6 +277,13 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
     setEditingCategory(cat);
     setNewCategoryName(cat.name);
     setNewCategorySection(cat.section || 'Bistro');
+    setCategoryStationTarget(
+      cat.section === 'Bar' ? 'Bar' :
+      cat.section === 'Bakery' ? 'Bakery' :
+      cat.section === 'Retail' ? 'Store' :
+      'Kitchen'
+    );
+    setCategoryStationMsg('');
     setIsCategoryModalOpen(true);
   };
 
@@ -754,6 +840,7 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
             onClick={() => {
               setSelectedSection(null);
               setSelectedCatId(null);
+              setSelectedProductIds(new Set());
             }}
             style={{
               flexShrink: 0,
@@ -779,6 +866,7 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
                 key={secName}
                 type="button"
                 onClick={() => {
+                  setSelectedProductIds(new Set());
                   if (isSelected) {
                     setSelectedSection(null);
                   } else {
@@ -832,7 +920,10 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
       }}>
         <button
           type="button"
-          onClick={() => setSelectedCatId(null)}
+          onClick={() => {
+            setSelectedCatId(null);
+            setSelectedProductIds(new Set());
+          }}
           style={{
             flexShrink: 0,
             padding: '7px 14px',
@@ -863,7 +954,10 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
           >
             <button
               type="button"
-              onClick={() => setSelectedCatId(selectedCatId === cat.id ? null : cat.id)}
+              onClick={() => {
+                setSelectedCatId(selectedCatId === cat.id ? null : cat.id);
+                setSelectedProductIds(new Set());
+              }}
               style={{
                 padding: '7px 12px',
                 border: 'none',
@@ -924,6 +1018,148 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
         </button>
       </div>
 
+      {/* Bulk Selection & Kitchen Station Action Bar */}
+      {bulkStationFeedback && (
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '10px',
+          padding: '10px 14px',
+          borderRadius: '10px',
+          backgroundColor: '#f0fdf4',
+          border: '1px solid #86efac',
+          color: '#166534',
+          fontSize: '13px',
+          fontWeight: 600
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <CheckCircle size={16} color="#16a34a" />
+            <span>{bulkStationFeedback}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBulkStationFeedback(null)}
+            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#166534' }}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {!loading && displayedProducts.length > 0 && (
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '10px',
+          padding: '10px 14px',
+          borderRadius: '10px',
+          backgroundColor: selectedProductIds.size > 0 ? '#fffbeb' : '#f8fafc',
+          border: selectedProductIds.size > 0 ? '1px solid #fcd34d' : '1px solid #e2e8f0',
+          transition: 'all 0.15s ease'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={toggleSelectAllDisplayed}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 10px',
+                borderRadius: '7px',
+                border: allDisplayedSelected ? '1px solid #d97706' : '1px solid #cbd5e1',
+                backgroundColor: allDisplayedSelected ? '#fef3c7' : '#ffffff',
+                color: allDisplayedSelected ? '#92400e' : '#334155',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+            >
+              <CheckSquare size={14} />
+              {allDisplayedSelected ? 'Deselect All' : `Select All Shown (${displayedProducts.length})`}
+            </button>
+
+            <span style={{ fontSize: '12px', color: '#475569', fontWeight: 600 }}>
+              {selectedProductIds.size > 0 ? (
+                <strong style={{ color: '#92400e' }}>
+                  {selectedProductIds.size} selected
+                  {selectedSection ? ` in "${selectedSection}" section` : ''}
+                </strong>
+              ) : (
+                <span>
+                  Select products{selectedSection ? ` in "${selectedSection}" section` : ''} to bulk-set Kitchen Station
+                </span>
+              )}
+            </span>
+
+            {selectedProductIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedProductIds(new Set())}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#64748b',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textDecoration: 'underline'
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          {selectedProductIds.size > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 700, color: '#92400e' }}>
+                <ChefHat size={14} /> Kitchen Station:
+              </span>
+              <select
+                value={bulkKitchenStation}
+                onChange={e => setBulkKitchenStation(e.target.value)}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: '7px',
+                  border: '1px solid #f59e0b',
+                  backgroundColor: '#ffffff',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  color: '#1e293b',
+                  cursor: 'pointer'
+                }}
+              >
+                {KITCHEN_STATION_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleBulkApplyKitchenStation}
+                disabled={applyingBulkStation}
+                style={{
+                  padding: '7px 14px',
+                  borderRadius: '7px',
+                  border: 'none',
+                  backgroundColor: '#d97706',
+                  color: '#ffffff',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: applyingBulkStation ? 'not-allowed' : 'pointer',
+                  opacity: applyingBulkStation ? 0.7 : 1
+                }}
+              >
+                {applyingBulkStation ? 'Applying...' : `Apply to ${selectedProductIds.size} Product${selectedProductIds.size === 1 ? '' : 's'}`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Content */}
       {loading ? (
         <div style={{ textAlign: 'center', padding: '60px', color: 'var(--text-muted)', fontSize: '14px' }}>
@@ -942,15 +1178,16 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
             const itemImg = (cfg?.main_image_url && cfg.main_image_url.trim()) || p.image_url;
             const itemName = cfg?.display_name || p.name;
             const itemPrice = cfg?.selling_price !== undefined ? cfg.selling_price : p.price;
+            const isSelectedForBulk = selectedProductIds.has(p.id);
             return (
             <div
               key={p.id}
               style={{
                 backgroundColor: 'var(--surface)',
                 borderRadius: '12px',
-                border: '1px solid var(--border)',
+                border: isSelectedForBulk ? '2px solid #d97706' : '1px solid var(--border)',
                 overflow: 'hidden',
-                boxShadow: 'var(--shadow)',
+                boxShadow: isSelectedForBulk ? '0 0 0 3px rgba(217, 119, 6, 0.15)' : 'var(--shadow)',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
@@ -974,7 +1211,30 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
                   )}
 
                   {/* Badges on image */}
-                  <div style={{ position: 'absolute', top: '10px', left: '10px', display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                  <div style={{ position: 'absolute', top: '10px', left: '10px', display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <label
+                      onClick={e => e.stopPropagation()}
+                      title="Select for bulk kitchen station edit"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        width: '22px',
+                        height: '22px',
+                        borderRadius: '6px',
+                        backgroundColor: isSelectedForBulk ? '#d97706' : 'rgba(255, 255, 255, 0.92)',
+                        border: isSelectedForBulk ? '1px solid #b45309' : '1px solid rgba(15, 23, 42, 0.25)',
+                        cursor: 'pointer',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelectedForBulk}
+                        onChange={() => toggleSelectProduct(p.id)}
+                        style={{ width: '14px', height: '14px', cursor: 'pointer', accentColor: '#d97706', margin: 0 }}
+                      />
+                    </label>
                     {p.category && (
                       <span style={{ backgroundColor: 'rgba(15, 23, 42, 0.75)', color: '#fff', fontSize: '10px', fontWeight: 700, padding: '2px 8px', borderRadius: '12px', backdropFilter: 'blur(4px)' }}>
                         {p.category.name}
@@ -1054,7 +1314,24 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
                     </p>
                   )}
 
-                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>
+                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                        padding: '2px 7px',
+                        borderRadius: '6px',
+                        fontSize: '10px',
+                        fontWeight: 700,
+                        backgroundColor: p.preparation_section ? '#fef3c7' : '#f1f5f9',
+                        color: p.preparation_section ? '#92400e' : '#64748b',
+                        border: p.preparation_section ? '1px solid #fcd34d' : '1px solid #e2e8f0'
+                      }}
+                      title="Kitchen Station"
+                    >
+                      <ChefHat size={11} /> {p.preparation_section || 'Auto'}
+                    </span>
                     {p.prep_time && (
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                         <Clock size={12} /> {p.prep_time}m prep
@@ -1138,8 +1415,18 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
           <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
             <thead>
               <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid var(--border)', color: 'var(--text-muted)', fontWeight: 600 }}>
+                <th style={{ padding: '12px 12px', width: '40px', textAlign: 'center' }}>
+                  <input
+                    type="checkbox"
+                    checked={allDisplayedSelected}
+                    onChange={toggleSelectAllDisplayed}
+                    title="Select all shown products"
+                    style={{ width: '15px', height: '15px', cursor: 'pointer', accentColor: '#d97706' }}
+                  />
+                </th>
                 <th style={{ padding: '12px 18px' }}>Product</th>
                 <th style={{ padding: '12px 18px' }}>Category</th>
+                <th style={{ padding: '12px 18px' }}>Kitchen Station</th>
                 <th style={{ padding: '12px 18px' }}>Price</th>
                 <th style={{ padding: '12px 18px' }}>Show in Mobile App</th>
                 <th style={{ padding: '12px 18px' }}>Prep Time</th>
@@ -1154,8 +1441,17 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
                 const itemImg = (cfg?.main_image_url && cfg.main_image_url.trim()) || p.image_url;
                 const itemName = cfg?.display_name || p.name;
                 const itemPrice = cfg?.selling_price !== undefined ? cfg.selling_price : p.price;
+                const isSelectedForBulk = selectedProductIds.has(p.id);
                 return (
-                <tr key={p.id} style={{ borderBottom: '1px solid var(--border)' }}>
+                <tr key={p.id} style={{ borderBottom: '1px solid var(--border)', backgroundColor: isSelectedForBulk ? '#fffbeb' : undefined }}>
+                  <td style={{ padding: '12px 12px', textAlign: 'center' }}>
+                    <input
+                      type="checkbox"
+                      checked={isSelectedForBulk}
+                      onChange={() => toggleSelectProduct(p.id)}
+                      style={{ width: '15px', height: '15px', cursor: 'pointer', accentColor: '#d97706' }}
+                    />
+                  </td>
                   <td style={{ padding: '12px 18px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                       <div style={{ width: '40px', height: '40px', borderRadius: '8px', backgroundColor: '#f1f5f9', overflow: 'hidden', flexShrink: 0 }}>
@@ -1199,6 +1495,25 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
                         ));
                       })()}
                     </div>
+                  </td>
+
+                  <td style={{ padding: '12px 18px' }}>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        padding: '3px 8px',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        backgroundColor: p.preparation_section ? '#fef3c7' : '#f1f5f9',
+                        color: p.preparation_section ? '#92400e' : '#64748b',
+                        border: p.preparation_section ? '1px solid #fcd34d' : '1px solid #e2e8f0'
+                      }}
+                    >
+                      <ChefHat size={12} /> {p.preparation_section || 'Auto'}
+                    </span>
                   </td>
 
                   <td style={{ padding: '12px 18px', fontWeight: 700, fontFamily: 'monospace', fontSize: '14px' }}>
@@ -1436,6 +1751,57 @@ export default function CrmProductsTab({ onNavigateToModifiers, onProductsCountC
                   Used to organize menus and station routing in POS and kitchen.
                 </span>
               </div>
+
+              {editingCategory && (
+                <div style={{
+                  backgroundColor: '#fffbeb',
+                  border: '1px solid #fcd34d',
+                  borderRadius: '8px',
+                  padding: '12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 700, color: '#92400e' }}>
+                    <ChefHat size={14} /> Set Kitchen Station for All Products in "{editingCategory.name}"
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <select
+                      value={categoryStationTarget}
+                      onChange={e => setCategoryStationTarget(e.target.value)}
+                      style={{ flex: 1, padding: '7px 10px', borderRadius: '6px', border: '1px solid #f59e0b', fontSize: '12px', fontWeight: 600, backgroundColor: '#fff' }}
+                    >
+                      {KITCHEN_STATION_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleApplyCategoryKitchenStation}
+                      disabled={applyingCategoryStation}
+                      style={{
+                        padding: '7px 12px',
+                        borderRadius: '6px',
+                        border: 'none',
+                        backgroundColor: '#d97706',
+                        color: '#ffffff',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        cursor: applyingCategoryStation ? 'not-allowed' : 'pointer',
+                        whiteSpace: 'nowrap',
+                        opacity: applyingCategoryStation ? 0.7 : 1
+                      }}
+                    >
+                      {applyingCategoryStation ? 'Applying...' : 'Apply to All'}
+                    </button>
+                  </div>
+                  {categoryStationMsg && (
+                    <div style={{ fontSize: '11px', fontWeight: 600, color: '#15803d', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <CheckCircle size={12} /> {categoryStationMsg}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div style={{ 
                 display: 'flex', 
