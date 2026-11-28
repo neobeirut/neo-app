@@ -144,8 +144,22 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
   // Tracks whether the last selectedTable change was triggered by the keypad's own
   // debounce match (vs external floor-map click). Declared before the effects that use it.
   const isKeypadDrivenRef = useRef(false);
+  const appliedInitialCodeRef = useRef<string | null>(null);
 
-  // Sync when initialTableCode or selectedTable changes from outside
+  // Apply initialTableCode at most once per distinct value (never re-apply after user clears/closes)
+  useEffect(() => {
+    if (!initialTableCode) {
+      appliedInitialCodeRef.current = null;
+      return;
+    }
+    if (appliedInitialCodeRef.current === initialTableCode) return;
+    appliedInitialCodeRef.current = initialTableCode;
+    const clean = initialTableCode.replace(/^T/i, '');
+    setTableInput(clean);
+    setGuestCount(null);
+  }, [initialTableCode]);
+
+  // Sync when selectedTable changes from outside
   useEffect(() => {
     if (selectedTable) {
       const isDifferentTable = selectedTable.id !== prevTableIdRef.current;
@@ -183,11 +197,6 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
     } else {
       prevTableIdRef.current = null;
       prevTableStatusRef.current = null;
-      if (initialTableCode && !tableInput) {
-        const clean = initialTableCode.replace(/^T/i, '');
-        setTableInput(clean);
-        setGuestCount(null);
-      }
     }
   }, [selectedTable]);
 
@@ -1134,13 +1143,21 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
                   Server: <strong className="text-[#242B28]">{matchedTable.assigned_waiter || cashierName}</strong>
                 </div>
               </div>
-              <div className="text-right">
+              <div className="flex items-center gap-1.5">
                 <span
                   className="text-[10px] font-bold px-2 py-0.5 rounded-lg border"
                   style={{ backgroundColor: '#E9F4ED', color: primaryColor, borderColor: `${primaryColor}40` }}
                 >
                   No Products Yet
                 </span>
+                <button
+                  type="button"
+                  onClick={handleCancelOperation}
+                  className="p-1 rounded-lg bg-white hover:bg-slate-200 text-slate-500 border border-[#E0E3DF] transition active:scale-95 cursor-pointer"
+                  title="Deselect Table / Cancel"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
 

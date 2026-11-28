@@ -492,15 +492,24 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
   const [tableForSplit, setTableForSplit] = useState<PosTable | null>(null);
   const [activePaymentOrder, setActivePaymentOrder] = useState<any | null>(null);
 
-  // Set initial selected table if provided
+  // Set initial selected table once per distinct initialTableCode (never re-select after user closes it)
+  const appliedInitialTableCodeRef = useRef<string | null>(null);
   useEffect(() => {
-    if (initialTableCode && tables.length > 0) {
+    if (!initialTableCode) {
+      appliedInitialTableCodeRef.current = null;
+      return;
+    }
+    if (appliedInitialTableCodeRef.current === initialTableCode) return;
+    if (tables.length > 0) {
       const clean = initialTableCode.trim().toUpperCase();
       const match = tables.find(t => {
         const c = (t.table_code || '').toUpperCase();
         return c === clean || c === `T${clean}` || c.replace(/^T/, '') === clean;
       });
-      if (match) setSelectedTableId(match.id);
+      if (match) {
+        appliedInitialTableCodeRef.current = initialTableCode;
+        setSelectedTableId(match.id);
+      }
     }
   }, [initialTableCode, tables]);
 

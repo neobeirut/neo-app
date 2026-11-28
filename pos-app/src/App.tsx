@@ -77,6 +77,40 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
 export default function App() {
   useRestaurantTheme();
 
+  // Disable right-click context menu & auto-enter fullscreen (hides browser/OS top status & title bar)
+  useEffect(() => {
+    const blockContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+    document.addEventListener('contextmenu', blockContextMenu, { capture: true });
+
+    let attemptedAutoFullscreen = false;
+    const tryEnterFullscreen = () => {
+      if (attemptedAutoFullscreen || (window as any).__posManualExitFullscreen) return;
+      attemptedAutoFullscreen = true;
+      const doc = document as any;
+      const isFs = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement);
+      if (isFs) return;
+      const root = document.documentElement as any;
+      try {
+        if (typeof root.requestFullscreen === 'function') {
+          root.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+        } else if (typeof root.webkitRequestFullscreen === 'function') {
+          root.webkitRequestFullscreen();
+        }
+      } catch {}
+    };
+
+    window.addEventListener('pointerdown', tryEnterFullscreen, { passive: true, once: true });
+    window.addEventListener('keydown', tryEnterFullscreen, { passive: true, once: true });
+
+    return () => {
+      document.removeEventListener('contextmenu', blockContextMenu, { capture: true });
+      window.removeEventListener('pointerdown', tryEnterFullscreen);
+      window.removeEventListener('keydown', tryEnterFullscreen);
+    };
+  }, []);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const p = window.location.pathname.toLowerCase();

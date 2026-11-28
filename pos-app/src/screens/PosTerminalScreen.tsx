@@ -4289,17 +4289,14 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     }
     // Check if waiter has unplaced draft changes (new items or incremented quantities)
     const hasDraftChanges = ticketItems.some(i => (!i.isOrdered && !i.isHoldSeparator && i.name !== 'HOLD') || (Number(i.originalQty || 0) > 0 && i.qty > Number(i.originalQty)));
-    if (activeTableContext && hasDraftChanges) {
-      const confirmLeave = window.confirm(`⚠️ Table ${activeTableContext.tableCode} has unplaced draft changes. Discard unplaced changes and return to tables?`);
-      if (!confirmLeave) return;
-      // Revert draft changes back to saved/placed quantities without modifying DB
-      const reverted = ticketItems
-        .filter(i => (i.isOrdered && Number(i.originalQty || 0) > 0) || i.isHoldSeparator)
-        .map(i => ({
-          ...i,
-          qty: Number(i.originalQty || 0) > 0 ? Number(i.originalQty) : i.qty
-        }));
-      setTicketItems(reverted);
+    if (activeTableContext) {
+      if (hasDraftChanges) {
+        const confirmLeave = window.confirm(`⚠️ Table ${activeTableContext.tableCode} has unplaced draft changes. Discard unplaced changes and return to tables?`);
+        if (!confirmLeave) return;
+      }
+      // Close the open table basket cleanly (same cleanup as Cancel Edit) and switch to Tables
+      handleCancelEdit();
+      return;
     }
     setPosActiveView('tables');
     refreshFloorTables().catch(() => {});

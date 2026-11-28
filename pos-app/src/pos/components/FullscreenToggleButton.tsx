@@ -32,6 +32,7 @@ export default function FullscreenToggleButton({ className = '', compact = false
   const toggleFullscreen = async () => {
     try {
       if (getFullscreenElement()) {
+        (window as any).__posManualExitFullscreen = true;
         if (document.exitFullscreen) {
           await document.exitFullscreen();
         } else if ((document as any).webkitExitFullscreen) {
@@ -39,6 +40,8 @@ export default function FullscreenToggleButton({ className = '', compact = false
         }
         return;
       }
+
+      (window as any).__posManualExitFullscreen = false;
 
       const root = document.documentElement as any;
       if (root.requestFullscreen) {
