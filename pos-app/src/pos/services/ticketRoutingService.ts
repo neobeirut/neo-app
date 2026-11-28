@@ -42,6 +42,27 @@ export interface ExpandedPrepItem {
   note?: string;
   original_item_id?: string | number;
   line_item_id?: string;
+  base_qty?: number;
+}
+
+/**
+ * Deterministic short hash (FNV-1a 32-bit hex) of the items in a single print batch.
+ * Ensures subsequent fire rounds on an open table (adding new items or increasing
+ * quantity on existing lines) generate distinct idempotency keys instead of colliding
+ * with Round 1's key, while true duplicate dispatches of the exact same batch still
+ * deduplicate safely across LAN bridge and cloud queue.
+ */
+function computePrintBatchHash(items: ExpandedPrepItem[]): string {
+  const canonical = items
+    .map(it => `${it.line_item_id || it.original_item_id || it.name}:${it.base_qty || 0}+${it.qty}`)
+    .sort()
+    .join('|');
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < canonical.length; i++) {
+    hash ^= canonical.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 export interface OrderPrintMetadata {
@@ -390,7 +411,8 @@ export function expandOrderItemsForPreparation(
             notes: choice.note || '',
             note: choice.note || '',
             original_item_id: item.id || item.product_id,
-            line_item_id: item.line_item_id
+            line_item_id: item.line_item_id,
+            base_qty: Number(item.originalQty || 0)
           });
         }
       } else {
@@ -409,7 +431,8 @@ export function expandOrderItemsForPreparation(
             notes: item.note || item.comment || '',
             note: item.note || item.comment || '',
             original_item_id: item.id || item.product_id,
-            line_item_id: item.line_item_id
+            line_item_id: item.line_item_id,
+            base_qty: Number(item.originalQty || 0)
           });
         }
       }
@@ -434,7 +457,8 @@ export function expandOrderItemsForPreparation(
         notes: item.note || item.comment || '',
         note: item.note || item.comment || '',
         original_item_id: item.id || item.product_id,
-        line_item_id: item.line_item_id
+        line_item_id: item.line_item_id,
+        base_qty: Number(item.originalQty || 0)
       });
     }
   }
@@ -585,7 +609,8 @@ export async function buildPreparationPrintJobs(params: {
     const orderKeyPart = (!meta.order_id || String(meta.order_id) === 'Chit')
       ? `chit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
       : String(meta.order_id);
-    const idempotencyKey = `order_${orderKeyPart}_fire_${meta.fire_round || 1}_printer_${printerId}${meta.is_reprint ? '_reprint_' + Date.now() : ''}`;
+    const batchHash = computePrintBatchHash(group.items);
+    const idempotencyKey = `order_${orderKeyPart}_fire_${meta.fire_round || 1}_printer_${printerId}_batch_${batchHash}${meta.is_reprint ? '_reprint_' + Date.now() : ''}`;
 
     jobs.push({
       printer: group.printer,
