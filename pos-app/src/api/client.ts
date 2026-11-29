@@ -387,6 +387,26 @@ export const api = {
     return data;
   },
 
+  getSupplierPayments: async (params?: { supplier_id?: string; branch_id?: string }) => {
+    const rid = getRestaurantId();
+    let query = supabase
+      .from('supplier_payments')
+      .select(`
+        *,
+        supplier:suppliers(name, phone),
+        allocations:supplier_payment_allocations(*)
+      `)
+      .order('created_at', { ascending: false });
+
+    if (rid) query = query.eq('restaurant_id', rid);
+    if (params?.supplier_id && params.supplier_id !== 'All') query = query.eq('supplier_id', params.supplier_id);
+    if (params?.branch_id && params.branch_id !== 'All') query = query.eq('branch_id', params.branch_id);
+
+    const { data, error } = await query.limit(200);
+    if (error) return { success: false, error: error.message };
+    return { success: true, data: data || [] };
+  },
+
   getSupplierInvoices: async (params?: { supplier_id?: string; branch_id?: string; status?: string }) => {
     const rid = getRestaurantId();
     let query = supabase

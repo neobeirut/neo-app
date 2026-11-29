@@ -142,6 +142,8 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   const [payExchangeRate, setPayExchangeRate] = useState<number>(systemExchangeRate || 90000);
   const [payNotes, setPayNotes] = useState<string>('');
   const [payAllocations, setPayAllocations] = useState<{ [invoiceId: string]: number }>({});
+  const [todaysSupplierPayments, setTodaysSupplierPayments] = useState<any[]>([]);
+  const [loadingSupplierPayments, setLoadingSupplierPayments] = useState(false);
 
   // --------------------------------------------------------------------------
   // TAB 3: DIRECT PURCHASE STATE (PHASE 6)
@@ -215,6 +217,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       loadMasterData();
       loadExpensesList(branchName, currentToday, currentShift);
       loadTodaysInvoices(currentToday);
+      loadTodaysSupplierPayments(currentToday);
     }
   }, [isOpen, activeShiftDate, activeShiftName, branchName]);
 
@@ -302,6 +305,29 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       console.error('Failed to load today invoices:', err);
     } finally {
       setLoadingInvoices(false);
+    }
+  };
+
+  const loadTodaysSupplierPayments = async (targetDay?: string) => {
+    setLoadingSupplierPayments(true);
+    try {
+      const effectiveToday = (typeof targetDay === 'string' && targetDay)
+        ? targetDay
+        : ((activeShiftDate ? String(activeShiftDate).split('T')[0].split(' ')[0] : '') || date || new Date().toLocaleDateString('en-CA'));
+      const res = await api.getSupplierPayments({ branch_id: branchId });
+      if (res && res.success && Array.isArray(res.data)) {
+        const filtered = res.data.filter((p: any) => {
+          const payDateStr = p.payment_date ? String(p.payment_date).split('T')[0].split(' ')[0] : '';
+          const createdDateStr = p.created_at ? String(p.created_at).split('T')[0].split(' ')[0] : '';
+          if (createdDateStr && createdDateStr !== effectiveToday) return false;
+          return createdDateStr === effectiveToday || payDateStr === effectiveToday;
+        });
+        setTodaysSupplierPayments(filtered);
+      }
+    } catch (err) {
+      console.error('Failed to load today supplier payments:', err);
+    } finally {
+      setLoadingSupplierPayments(false);
     }
   };
 
@@ -531,6 +557,15 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       return;
     }
 
+    if (!cashOutUserId) {
+      setErrorMsg('Please select a user to authorize Cash Out.');
+      return;
+    }
+    if (!cashOutPinVerified) {
+      setErrorMsg('PIN must be entered and verified by the selected user before submitting Cash Out.');
+      return;
+    }
+
     let payeeName = '';
     let recordType = 'Cashout Bank';
 
@@ -539,26 +574,10 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       payeeName = cashOutBankName.trim() || 'Bank';
     } else if (cashOutReason === 'Salary') {
       recordType = 'Cashout Salary';
-      if (!cashOutUserId) {
-        setErrorMsg('Please select an employee recipient for Salary.');
-        return;
-      }
-      if (!cashOutPinVerified) {
-        setErrorMsg('PIN must be entered and verified by the selected user before submitting Cash Out.');
-        return;
-      }
       const emp = branchUsers.find(u => u.id === cashOutUserId);
       payeeName = emp ? (emp.display_name || emp.name) : 'Employee Salary';
     } else if (cashOutReason === 'Loan') {
       recordType = 'Cashout Loan';
-      if (!cashOutUserId) {
-        setErrorMsg('Please select an employee recipient for Loan.');
-        return;
-      }
-      if (!cashOutPinVerified) {
-        setErrorMsg('PIN must be entered and verified by the selected user before submitting Cash Out.');
-        return;
-      }
       const emp = branchUsers.find(u => u.id === cashOutUserId);
       payeeName = emp ? (emp.display_name || emp.name) : 'Employee Loan';
     }
@@ -1042,6 +1061,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
         setPayAllocations({});
         handleSupplierChangeForPayment(paySupplierId);
         loadExpensesList();
+        loadTodaysSupplierPayments();
         setTimeout(() => setSuccessMsg(null), 4000);
       } else {
         setErrorMsg(res?.error || 'Failed to settle supplier payment.');
@@ -1379,7 +1399,8 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
               const isReceived = inv.receipt_status === 'FULLY_RECEIVED';
               const currency = inv.invoice_currency || 'USD';
               const totalAmountNum = Number(inv.total_amount) || 0;
-              const rate = Number(inv.exchange_rate) || invExchangeRate || 90000;
+              const rawRate = Number(inv.exchange_rate);
+              const rate = (rawRate && rawRate > 1) ? rawRate : (invExchangeRate > 1 ? invExchangeRate : 90000);
 
               return (
                 <div
@@ -1758,7 +1779,10 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('payment')}
+            onClick={() => {
+              setActiveTab('payment');
+              loadTodaysSupplierPayments();
+            }}
             className={`py-3 px-4 text-xs font-black border-b-2 flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
               activeTab === 'payment'
                 ? 'border-[#1e5c4f] text-[#1e5c4f] bg-emerald-50/80'
@@ -1767,6 +1791,11 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
           >
             <CreditCard size={15} />
             <span>4. Supplier Payment</span>
+            {todaysSupplierPayments.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                {todaysSupplierPayments.length}
+              </span>
+            )}
           </button>
 
           <button
@@ -2048,142 +2077,132 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                   </div>
                 </div>
 
-                {/* Recipient Details based on Reason */}
+                {/* User Selection & PIN Verification (required for Bank, Salary, and Loan) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                  {cashOutReason === 'Bank' ? (
-                    <>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                          Bank Name / Details *
-                        </label>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      {cashOutReason === 'Bank'
+                        ? 'Authorized By (Staff Member) *'
+                        : `Employee Recipient (${cashOutReason}) *`}
+                    </label>
+                    <select
+                      value={cashOutUserId}
+                      onChange={(e) => handleSelectCashOutUser(e.target.value)}
+                      className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                    >
+                      <option value="">-- Select Employee --</option>
+                      {branchUsers.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.display_name || u.name} {u.role ? `(${u.role})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* PIN Entry & Verification (matches Cash In) */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      Staff Member PIN Code *
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <div className="relative flex-1">
                         <input
-                          type="text"
-                          value={cashOutBankName}
-                          onChange={(e) => setCashOutBankName(e.target.value)}
-                          placeholder="e.g. Bank, Petty Cash..."
-                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={8}
+                          disabled={!cashOutUserId || cashOutPinVerified}
+                          value={cashOutPin}
+                          onChange={(e) => {
+                            setCashOutPin(e.target.value);
+                            setCashOutPinVerified(false);
+                            setCashOutPinError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleVerifyCashOutPin();
+                            }
+                          }}
+                          placeholder={cashOutUserId ? 'Enter PIN code' : 'Select user first'}
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
                         />
-                        <div className="flex items-center gap-2 mt-2 flex-wrap">
-                          {['Bank', 'Petty Cash'].map(bank => (
-                            <button
-                              key={bank}
-                              type="button"
-                              onClick={() => setCashOutBankName(bank)}
-                              className={`px-3 py-1 border text-xs font-bold rounded-lg cursor-pointer transition shadow-2xs ${
-                                cashOutBankName === bank
-                                  ? 'bg-amber-100 border-amber-600 text-amber-950 ring-1 ring-amber-500'
-                                  : 'bg-white hover:bg-amber-50 border-slate-200 text-slate-700'
-                              }`}
-                            >
-                              {bank}
-                            </button>
-                          ))}
-                        </div>
+                        <Lock size={14} className="absolute right-3 top-3 text-slate-400 pointer-events-none" />
                       </div>
 
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Notes / Description</label>
-                        <input
-                          type="text"
-                          value={cashOutNotes}
-                          onChange={(e) => setCashOutNotes(e.target.value)}
-                          placeholder={`e.g. ${cashOutReason} withdrawal details`}
-                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                          Employee Recipient ({cashOutReason}) *
-                        </label>
-                        <select
-                          value={cashOutUserId}
-                          onChange={(e) => handleSelectCashOutUser(e.target.value)}
-                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                      {!cashOutPinVerified ? (
+                        <button
+                          type="button"
+                          onClick={handleVerifyCashOutPin}
+                          disabled={!cashOutUserId || !cashOutPin.trim() || cashOutPinVerifying}
+                          className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-200 text-white disabled:text-slate-400 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap"
                         >
-                          <option value="">-- Select Employee --</option>
-                          {branchUsers.map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {u.display_name || u.name} {u.role ? `(${u.role})` : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {/* PIN Entry & Verification (matches Cash In) */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                          Staff Member PIN Code *
-                        </label>
-                        <div className="flex items-center gap-2">
-                          <div className="relative flex-1">
-                            <input
-                              type="password"
-                              inputMode="numeric"
-                              maxLength={8}
-                              disabled={!cashOutUserId || cashOutPinVerified}
-                              value={cashOutPin}
-                              onChange={(e) => {
-                                setCashOutPin(e.target.value);
-                                setCashOutPinVerified(false);
-                                setCashOutPinError(null);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleVerifyCashOutPin();
-                                }
-                              }}
-                              placeholder={cashOutUserId ? 'Enter PIN code' : 'Select user first'}
-                              className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
-                            />
-                            <Lock size={14} className="absolute right-3 top-3 text-slate-400 pointer-events-none" />
-                          </div>
-
-                          {!cashOutPinVerified ? (
-                            <button
-                              type="button"
-                              onClick={handleVerifyCashOutPin}
-                              disabled={!cashOutUserId || !cashOutPin.trim() || cashOutPinVerifying}
-                              className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-200 text-white disabled:text-slate-400 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap"
-                            >
-                              {cashOutPinVerifying ? (
-                                <RefreshCw size={13} className="animate-spin" />
-                              ) : (
-                                <Check size={14} />
-                              )}
-                              <span>Verify PIN</span>
-                            </button>
+                          {cashOutPinVerifying ? (
+                            <RefreshCw size={13} className="animate-spin" />
                           ) : (
-                            <div className="px-3.5 py-2.5 bg-emerald-100 border border-emerald-300 text-emerald-800 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-2xs whitespace-nowrap">
-                              <CheckCircle2 size={15} className="text-emerald-700" />
-                              <span>PIN Accepted</span>
-                            </div>
+                            <Check size={14} />
                           )}
+                          <span>Verify PIN</span>
+                        </button>
+                      ) : (
+                        <div className="px-3.5 py-2.5 bg-emerald-100 border border-emerald-300 text-emerald-800 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-2xs whitespace-nowrap">
+                          <CheckCircle2 size={15} className="text-emerald-700" />
+                          <span>PIN Accepted</span>
                         </div>
+                      )}
+                    </div>
 
-                        {cashOutPinError && (
-                          <p className="text-[11px] text-rose-600 font-bold mt-1.5 flex items-center gap-1">
-                            <AlertCircle size={12} />
-                            {cashOutPinError}
-                          </p>
-                        )}
+                    {cashOutPinError && (
+                      <p className="text-[11px] text-rose-600 font-bold mt-1.5 flex items-center gap-1">
+                        <AlertCircle size={12} />
+                        {cashOutPinError}
+                      </p>
+                    )}
 
-                        {cashOutPinVerified && (
-                          <p className="text-[11px] text-emerald-700 font-bold mt-1.5 flex items-center gap-1">
-                            <CheckCircle2 size={12} />
-                            Authorized by {branchUsers.find(u => u.id === cashOutUserId)?.display_name || branchUsers.find(u => u.id === cashOutUserId)?.name}
-                          </p>
-                        )}
-                      </div>
-                    </>
-                  )}
+                    {cashOutPinVerified && (
+                      <p className="text-[11px] text-emerald-700 font-bold mt-1.5 flex items-center gap-1">
+                        <CheckCircle2 size={12} />
+                        Authorized by {branchUsers.find(u => u.id === cashOutUserId)?.display_name || branchUsers.find(u => u.id === cashOutUserId)?.name}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
+                {/* Bank Name / Details (only for Bank cash out) */}
+                {cashOutReason === 'Bank' && (
+                  <div className="pt-1">
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      Bank Name / Details *
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!cashOutPinVerified}
+                      value={cashOutBankName}
+                      onChange={(e) => setCashOutBankName(e.target.value)}
+                      placeholder="e.g. Bank, Petty Cash..."
+                      className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
+                    />
+                    <div className="flex items-center gap-2 mt-2 flex-wrap">
+                      {['Bank', 'Petty Cash'].map(bank => (
+                        <button
+                          key={bank}
+                          type="button"
+                          disabled={!cashOutPinVerified}
+                          onClick={() => setCashOutBankName(bank)}
+                          className={`px-3 py-1 border text-xs font-bold rounded-lg cursor-pointer transition shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed ${
+                            cashOutBankName === bank
+                              ? 'bg-amber-100 border-amber-600 text-amber-950 ring-1 ring-amber-500'
+                              : 'bg-white hover:bg-amber-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {bank}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Amount inputs */}
-                <div className={`grid grid-cols-1 ${cashOutReason === 'Bank' ? 'sm:grid-cols-2' : 'sm:grid-cols-2 md:grid-cols-3'} gap-4 pt-2 border-t border-amber-200/60`}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 pt-2 border-t border-amber-200/60">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Amount USD ($)</label>
                     <div className="relative">
@@ -2191,7 +2210,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         type="number"
                         step="any"
                         min="0"
-                        disabled={cashOutReason !== 'Bank' && !cashOutPinVerified}
+                        disabled={!cashOutPinVerified}
                         value={cashOutUsd}
                         onChange={(e) => setCashOutUsd(e.target.value)}
                         placeholder="0.00"
@@ -2208,7 +2227,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         type="number"
                         step="any"
                         min="0"
-                        disabled={cashOutReason !== 'Bank' && !cashOutPinVerified}
+                        disabled={!cashOutPinVerified}
                         value={cashOutLbp}
                         onChange={(e) => setCashOutLbp(e.target.value)}
                         placeholder="0"
@@ -2218,25 +2237,23 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                     </div>
                   </div>
 
-                  {cashOutReason !== 'Bank' && (
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Notes / Description</label>
-                      <input
-                        type="text"
-                        disabled={!cashOutPinVerified}
-                        value={cashOutNotes}
-                        onChange={(e) => setCashOutNotes(e.target.value)}
-                        placeholder={`e.g. ${cashOutReason} withdrawal details`}
-                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
-                      />
-                    </div>
-                  )}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Notes / Description</label>
+                    <input
+                      type="text"
+                      disabled={!cashOutPinVerified}
+                      value={cashOutNotes}
+                      onChange={(e) => setCashOutNotes(e.target.value)}
+                      placeholder={`e.g. ${cashOutReason} withdrawal details`}
+                      className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
+                    />
+                  </div>
                 </div>
 
                 <div className="flex justify-end pt-2">
                   <button
                     type="submit"
-                    disabled={submitting || (cashOutReason !== 'Bank' && !cashOutPinVerified) || ((parseFloat(cashOutUsd) || 0) <= 0 && (parseFloat(cashOutLbp) || 0) <= 0)}
+                    disabled={submitting || !cashOutPinVerified || ((parseFloat(cashOutUsd) || 0) <= 0 && (parseFloat(cashOutLbp) || 0) <= 0)}
                     className="px-6 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-slate-200 text-white disabled:text-slate-400 font-black text-xs transition shadow-xs cursor-pointer flex items-center gap-2"
                   >
                     {submitting ? <RefreshCw size={14} className="animate-spin" /> : <Plus size={14} />}
@@ -2967,6 +2984,89 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                   {submitting ? <RefreshCw size={14} className="animate-spin" /> : <CreditCard size={14} />}
                   <span>{submitting ? 'Settling Payment...' : 'Record Supplier Payment'}</span>
                 </button>
+              </div>
+
+              {/* TODAY'S SUPPLIER PAYMENTS LIST */}
+              <div className="pt-4 border-t border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-slate-800 uppercase tracking-wider">
+                      Today&apos;s Supplier Payments
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      {todaysSupplierPayments.length}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => loadTodaysSupplierPayments()}
+                    disabled={loadingSupplierPayments}
+                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
+                    title="Refresh Supplier Payments"
+                  >
+                    <RefreshCw size={13} className={loadingSupplierPayments ? 'animate-spin' : ''} />
+                  </button>
+                </div>
+
+                {loadingSupplierPayments && todaysSupplierPayments.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200">
+                    Loading today&apos;s supplier payments...
+                  </div>
+                ) : todaysSupplierPayments.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-300">
+                    No supplier payments recorded today yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {todaysSupplierPayments.map((p: any) => {
+                      const amtUsd = Number(p.amount_usd) || 0;
+                      const amtLbp = Number(p.amount_lbp) || 0;
+                      return (
+                        <div
+                          key={p.id}
+                          className="p-3 bg-white border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-black text-xs text-slate-900">
+                                {p.supplier?.name || 'Supplier'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200 uppercase">
+                                {p.payment_method || 'CASH'}
+                              </span>
+                              {p.created_at && (
+                                <span className="text-[10px] font-bold text-slate-400">
+                                  • {new Date(p.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                </span>
+                              )}
+                              {p.created_by && (
+                                <span className="text-[10px] bg-slate-50 text-slate-600 px-1.5 py-0.5 rounded border border-slate-200">
+                                  By: {p.created_by}
+                                </span>
+                              )}
+                            </div>
+                            {p.notes && (
+                              <p className="text-[11px] text-slate-500 truncate">{p.notes}</p>
+                            )}
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            {amtUsd > 0 && (
+                              <span className="text-sm font-black font-mono text-emerald-800 block">
+                                ${amtUsd.toFixed(2)}
+                              </span>
+                            )}
+                            {amtLbp > 0 && (
+                              <span className="text-xs font-black font-mono text-teal-700 block">
+                                {Math.round(amtLbp).toLocaleString()} L.L.
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </form>
           )}
