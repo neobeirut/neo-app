@@ -135,6 +135,7 @@ export default function SupplierPriceIntelligenceScreen({ user, permissions }: {
   // Core database tables
   const [catalogItems, setCatalogItems] = useState<CatalogItem[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [supplierItems, setSupplierItems] = useState<any[]>([]);
   const [purchasingRequests, setPurchasingRequests] = useState<PurchasingRequest[]>([]);
   const [purchasingRequestItems, setPurchasingRequestItems] = useState<PurchasingRequestItem[]>([]);
   
@@ -364,6 +365,7 @@ export default function SupplierPriceIntelligenceScreen({ user, permissions }: {
     try {
       const itemsRes = await api.getPurchasingItems();
       const suppliersRes = await api.getSuppliers();
+      const supplierItemsRes = await api.getSupplierItems();
       const requestsRes = await api.getPurchasingRequests();
       const reqItemsRes = await api.getAllPurchasingRequestItems();
       const vatRateRes = await api.getVatRate(user?.restaurant_id);
@@ -373,6 +375,9 @@ export default function SupplierPriceIntelligenceScreen({ user, permissions }: {
 
       setCatalogItems(itemsList);
       setSuppliers(suppliersList);
+      if (supplierItemsRes.success && supplierItemsRes.data) {
+        setSupplierItems(supplierItemsRes.data);
+      }
       setPurchasingRequests((requestsRes.success && requestsRes.data) ? (requestsRes.data as PurchasingRequest[]) : []);
       setPurchasingRequestItems((reqItemsRes.success && reqItemsRes.data) ? (reqItemsRes.data as PurchasingRequestItem[]) : []);
 
@@ -2058,7 +2063,10 @@ CREATE POLICY "Enable write access for all authenticated users" ON public.item_d
                           <option value="">Select Catalog Item</option>
                           {(showAllItemsInManualQuote || !quoteForm.supplier_id
                             ? catalogItems
-                            : catalogItems.filter(ci => ci.supplier_id === quoteForm.supplier_id)
+                            : catalogItems.filter(ci =>
+                                ci.supplier_id === quoteForm.supplier_id ||
+                                supplierItems.some(si => si.supplier_id === quoteForm.supplier_id && si.item_id === ci.id)
+                              )
                           ).map(item => (
                             <option key={item.id} value={item.id}>{item.name}</option>
                           ))}

@@ -3211,13 +3211,88 @@ export const api = {
 
   saveSupplier: async (supplier: any) => {
     const payload = await injectRestaurantId({ ...supplier });
-    const { error } = await supabase.from('suppliers').upsert(payload);
+    const { data, error } = await supabase.from('suppliers').upsert(payload).select().single();
     if (error) return { success: false, error: error.message };
-    return { success: true };
+    return { success: true, data };
   },
 
   deleteSupplier: async (id: string) => {
     const { error } = await supabase.from('suppliers').delete().eq('id', id);
+    if (error) return { success: false, error: error.message };
+    return { success: true };
+  },
+
+  getSupplierItems: async (supplierId?: string) => {
+    const rid = getRestaurantId();
+    let query = supabase.from('supplier_items').select('id, supplier_id, item_id, created_at').limit(10000);
+    if (rid) query = query.eq('restaurant_id', rid);
+    if (supplierId) query = query.eq('supplier_id', supplierId);
+    const { data, error } = await query;
+    if (error) return { success: false, error: error.message };
+    return { success: true, data: data || [] };
+  },
+
+  syncSupplierItems: async (supplierId: string, itemIds: string[]) => {
+    const rid = getRestaurantId();
+    const desiredSet = new Set(itemIds.filter(Boolean));
+
+    const { data: existingRows, error: fetchErr } = await supabase
+      .from('supplier_items')
+      .select('item_id')
+      .eq('supplier_id', supplierId);
+
+    if (fetchErr) return { success: false, error: fetchErr.message };
+
+    const existingSet = new Set((existingRows || []).map((r: any) => r.item_id));
+    const toAdd = Array.from(desiredSet).filter(id => !existingSet.has(id));
+    const toRemove = Array.from(existingSet).filter(id => !desiredSet.has(id));
+
+    if (toRemove.length > 0) {
+      const { error: delErr } = await supabase
+        .from('supplier_items')
+        .delete()
+        .eq('supplier_id', supplierId)
+        .in('item_id', toRemove);
+      if (delErr) return { success: false, error: delErr.message };
+
+      // If any removed item had this supplier as its default supplier, clear items.supplier_id
+      try {
+        await supabase
+          .from('items')
+          .update({ supplier_id: null })
+          .eq('supplier_id', supplierId)
+          .in('id', toRemove);
+      } catch {}
+    }
+
+    if (toAdd.length > 0) {
+      const rows = toAdd.map(itemId => ({
+        restaurant_id: rid || DEFAULT_RESTAURANT_ID,
+        supplier_id: supplierId,
+        item_id: itemId
+      }));
+      const { error: insErr } = await supabase
+        .from('supplier_items')
+        .upsert(rows, { onConflict: 'supplier_id,item_id' });
+      if (insErr) return { success: false, error: insErr.message };
+    }
+
+    return { success: true };
+  },
+
+  ensureSupplierItemLink: async (supplierId: string | null | undefined, itemId: string | null | undefined) => {
+    if (!supplierId || !itemId) return { success: true };
+    const rid = getRestaurantId();
+    const { error } = await supabase
+      .from('supplier_items')
+      .upsert(
+        {
+          restaurant_id: rid || DEFAULT_RESTAURANT_ID,
+          supplier_id: supplierId,
+          item_id: itemId
+        },
+        { onConflict: 'supplier_id,item_id' }
+      );
     if (error) return { success: false, error: error.message };
     return { success: true };
   },
@@ -3281,9 +3356,14 @@ export const api = {
 
   saveCatalogItem: async (item: any) => {
     const payload = await injectRestaurantId({ ...item });
-    const { error } = await supabase.from('items').upsert(payload);
+    const { data, error } = await supabase.from('items').upsert(payload).select('id, supplier_id').single();
     if (error) return { success: false, error: error.message };
-    return { success: true };
+    if (data?.id && data?.supplier_id) {
+      try {
+        await api.ensureSupplierItemLink(data.supplier_id, data.id);
+      } catch {}
+    }
+    return { success: true, data };
   },
 
   updateItemPrice: async (itemId: string, priceUsd: number) => {
@@ -3305,6 +3385,12 @@ export const api = {
       .update(updatePayload)
       .eq('id', itemId);
     if (error) return { success: false, error: error.message };
+
+    if (supplierId) {
+      try {
+        await api.ensureSupplierItemLink(supplierId, itemId);
+      } catch {}
+    }
 
     try {
       await supabase
@@ -8702,6 +8788,11 @@ export const api = {
       restaurant_id: rid
     });
     if (error) return { success: false, error: error.message };
+    if (payload.supplier_id && payload.item_id) {
+      try {
+        await api.ensureSupplierItemLink(payload.supplier_id, payload.item_id);
+      } catch {}
+    }
     return { success: true, data };
   },
 

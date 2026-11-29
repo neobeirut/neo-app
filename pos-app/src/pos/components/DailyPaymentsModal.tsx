@@ -78,6 +78,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
 
   // Common master data
   const [suppliers, setSuppliers] = useState<any[]>([]);
+  const [supplierItems, setSupplierItems] = useState<any[]>([]);
   const [locations, setLocations] = useState<any[]>([]);
   const [catalogItems, setCatalogItems] = useState<any[]>([]);
   const [openPurchaseOrders, setOpenPurchaseOrders] = useState<any[]>([]);
@@ -335,13 +336,14 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   const loadMasterData = async () => {
     setLoadingMaster(true);
     try {
-      const [supRes, locRes, catRes, usersRes, splRes, rateRes] = await Promise.all([
+      const [supRes, locRes, catRes, usersRes, splRes, rateRes, supItemsRes] = await Promise.all([
         api.getSuppliers(),
         api.getInventoryLocations(),
         api.getItemCatalog(),
         getBranchUsers(restaurantId),
         api.getSupplierPriceLists(),
-        api.getExchangeRate(restaurantId)
+        api.getExchangeRate(restaurantId),
+        api.getSupplierItems()
       ]);
       if (supRes.success && supRes.data) setSuppliers(supRes.data);
       if (locRes.success && locRes.data) {
@@ -353,6 +355,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       if (catRes.success && catRes.data) setCatalogItems(catRes.data);
       if (usersRes?.success && usersRes?.data) setBranchUsers(usersRes.data);
       if (splRes?.success && splRes?.data) setSupplierPriceLists(splRes.data);
+      if (supItemsRes?.success && supItemsRes?.data) setSupplierItems(supItemsRes.data);
       if (rateRes?.success && rateRes?.rate && rateRes.rate > 0) {
         setInvExchangeRate(rateRes.rate);
         setPayExchangeRate(rateRes.rate);
@@ -725,6 +728,11 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
           supplierItemIds.add(spl.item_id);
         }
       });
+      supplierItems.forEach(si => {
+        if (matchedSupplierIds.has(si.supplier_id) && si.item_id) {
+          supplierItemIds.add(si.item_id);
+        }
+      });
     }
 
     const q = invItemSearch.trim().toLowerCase();
@@ -733,7 +741,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       return (it.name || '').toLowerCase().includes(q) || (it.unit || '').toLowerCase().includes(q);
     });
 
-    const supplierItems: any[] = [];
+    const supplierItemsList: any[] = [];
     const otherItems: any[] = [];
 
     filtered.forEach(it => {
@@ -755,14 +763,14 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       };
 
       if (isSupplierItem) {
-        supplierItems.push(enhanced);
+        supplierItemsList.push(enhanced);
       } else {
         otherItems.push(enhanced);
       }
     });
 
-    return { supplierItems, otherItems };
-  }, [catalogItems, invSupplierId, suppliers, supplierPriceLists, invItemSearch, matchedSupplierIds]);
+    return { supplierItems: supplierItemsList, otherItems };
+  }, [catalogItems, invSupplierId, suppliers, supplierPriceLists, supplierItems, invItemSearch, matchedSupplierIds]);
 
   const handleUpdateInvoiceItem = (index: number, field: string, value: any) => {
     setInvItems(prev => {

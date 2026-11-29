@@ -351,6 +351,16 @@ export const api = {
     return { success: true, data: data || [] };
   },
 
+  getSupplierItems: async (supplierId?: string) => {
+    const rid = getRestaurantId();
+    let query = supabase.from('supplier_items').select('id, supplier_id, item_id').limit(10000);
+    if (rid) query = query.eq('restaurant_id', rid);
+    if (supplierId) query = query.eq('supplier_id', supplierId);
+    const { data, error } = await query;
+    if (error) return { success: false, error: error.message };
+    return { success: true, data: data || [] };
+  },
+
   postSupplierInvoice: async (payload: any) => {
     const rid = payload.restaurant_id || getRestaurantId();
     const { data, error } = await supabase.rpc('post_pos_supplier_invoice', {

@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../api/client';
-import { Search, Plus, Edit, Trash2, User, Phone, Calendar, Clock, X, Check, AlertTriangle, Copy, ExternalLink } from 'lucide-react';
+import { Search, Plus, Edit, Trash2, User, Phone, Calendar, Clock, X, Check, AlertTriangle, Copy, ExternalLink, Package } from 'lucide-react';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const TIME_OPTIONS = ['Same day', 'Next day', '48h', '72h', '1 Week'];
@@ -9,6 +9,8 @@ export default function SuppliersScreen({ user, permissions }: { user?: any; per
   const isPrivileged = user?.role?.toLowerCase() === 'superadmin' || user?.role?.toLowerCase() === 'admin';
   const canManage = isPrivileged || !!permissions?.can_manage_suppliers;
   const [suppliers, setSuppliers] = useState<any[]>([]);
+  const [catalogItems, setCatalogItems] = useState<any[]>([]);
+  const [supplierItems, setSupplierItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -24,6 +26,10 @@ export default function SuppliersScreen({ user, permissions }: { user?: any; per
   const [timeToDeliver, setTimeToDeliver] = useState('Next day');
   const [defaultCurrency, setDefaultCurrency] = useState<'USD' | 'LBP'>('USD');
   const [isActive, setIsActive] = useState(true);
+  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  const [productSearch, setProductSearch] = useState('');
+  const [productDeptFilter, setProductDeptFilter] = useState('All');
+  const [productViewMode, setProductViewMode] = useState<'all' | 'selected'>('all');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -33,17 +39,88 @@ export default function SuppliersScreen({ user, permissions }: { user?: any; per
   const loadSuppliers = async () => {
     setLoading(true);
     setErrorMsg(null);
-    const res = await api.getSuppliers();
-    if (res.success && res.data) {
-      setSuppliers(res.data);
+    const [supRes, itemsRes, linksRes] = await Promise.all([
+      api.getSuppliers(),
+      api.getAllCatalogItems(),
+      api.getSupplierItems()
+    ]);
+
+    if (supRes.success && supRes.data) {
+      setSuppliers(supRes.data);
     } else {
-      setErrorMsg(res.error || 'Failed to fetch suppliers.');
+      setErrorMsg(supRes.error || 'Failed to fetch suppliers.');
+    }
+
+    if (itemsRes.success && itemsRes.data) {
+      setCatalogItems(itemsRes.data);
+    }
+
+    if (linksRes.success && linksRes.data) {
+      setSupplierItems(linksRes.data);
     }
     setLoading(false);
   };
 
+  // Map supplierId -> Set of linked itemIds (union of supplier_items and items.supplier_id)
+  const supplierProductsMap = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    const addLink = (supplierId: string | null | undefined, itemId: string | null | undefined) => {
+      if (!supplierId || !itemId) return;
+      if (!map.has(supplierId)) map.set(supplierId, new Set<string>());
+      map.get(supplierId)!.add(itemId);
+    };
+    supplierItems.forEach((row: any) => addLink(row.supplier_id, row.item_id));
+    catalogItems.forEach((item: any) => addLink(item.supplier_id, item.id));
+    return map;
+  }, [supplierItems, catalogItems]);
+
+  const itemById = useMemo(() => {
+    const map = new Map<string, any>();
+    catalogItems.forEach((item: any) => map.set(item.id, item));
+    return map;
+  }, [catalogItems]);
+
+  const supplierNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    suppliers.forEach((s: any) => map.set(s.id, s.name || ''));
+    return map;
+  }, [suppliers]);
+
+  const productDepartments = useMemo(() => {
+    const set = new Set<string>();
+    catalogItems.forEach((item: any) => {
+      if (item.department) set.add(item.department);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [catalogItems]);
+
+  const filteredModalProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    const selectedSet = new Set(selectedProductIds);
+    return catalogItems
+      .filter((item: any) => {
+        if (productViewMode === 'selected' && !selectedSet.has(item.id)) return false;
+        if (productDeptFilter !== 'All' && item.department !== productDeptFilter) return false;
+        if (!q) return true;
+        return (
+          (item.name || '').toLowerCase().includes(q) ||
+          (item.department || '').toLowerCase().includes(q) ||
+          (item.unit || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a: any, b: any) => {
+        const aSel = selectedSet.has(a.id) ? 0 : 1;
+        const bSel = selectedSet.has(b.id) ? 0 : 1;
+        if (aSel !== bSel) return aSel - bSel;
+        return (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' });
+      });
+  }, [catalogItems, productSearch, productDeptFilter, productViewMode, selectedProductIds]);
+
   const handleOpenModal = (supplier?: any) => {
     setErrorMsg(null);
+    setProductSearch('');
+    setProductDeptFilter('All');
+    setProductViewMode('all');
     if (supplier) {
       setEditingId(supplier.id);
       setName(supplier.name || '');
@@ -53,6 +130,8 @@ export default function SuppliersScreen({ user, permissions }: { user?: any; per
       setTimeToDeliver(supplier.time_to_deliver || 'Next day');
       setDefaultCurrency(supplier.default_currency === 'LBP' ? 'LBP' : 'USD');
       setIsActive(supplier.is_active !== false);
+      const linked = supplierProductsMap.get(supplier.id);
+      setSelectedProductIds(linked ? Array.from(linked) : []);
     } else {
       setEditingId(null);
       setName('');
@@ -62,8 +141,25 @@ export default function SuppliersScreen({ user, permissions }: { user?: any; per
       setTimeToDeliver('Next day');
       setDefaultCurrency('USD');
       setIsActive(true);
+      setSelectedProductIds([]);
     }
     setShowModal(true);
+  };
+
+  const toggleProduct = (itemId: string) => {
+    setSelectedProductIds(prev =>
+      prev.includes(itemId) ? prev.filter(id => id !== itemId) : [...prev, itemId]
+    );
+  };
+
+  const selectFilteredProducts = () => {
+    const merged = new Set(selectedProductIds);
+    filteredModalProducts.forEach((item: any) => merged.add(item.id));
+    setSelectedProductIds(Array.from(merged));
+  };
+
+  const clearSelectedProducts = () => {
+    setSelectedProductIds([]);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -89,14 +185,26 @@ export default function SuppliersScreen({ user, permissions }: { user?: any; per
     }
 
     const res = await api.saveSupplier(payload);
-    setSaving(false);
-
-    if (res.success) {
-      setShowModal(false);
-      loadSuppliers();
-    } else {
+    if (!res.success) {
+      setSaving(false);
       alert(res.error || 'Failed to save supplier');
+      return;
     }
+
+    const savedSupplierId = res.data?.id || editingId;
+    if (savedSupplierId) {
+      const syncRes = await api.syncSupplierItems(savedSupplierId, selectedProductIds);
+      if (!syncRes.success) {
+        setSaving(false);
+        alert(`Supplier saved, but failed to update products: ${syncRes.error}`);
+        loadSuppliers();
+        return;
+      }
+    }
+
+    setSaving(false);
+    setShowModal(false);
+    loadSuppliers();
   };
 
   const handleDelete = async (id: string, name: string) => {
@@ -155,10 +263,18 @@ CREATE POLICY "Enable write access for all authenticated users" ON public.suppli
 
   // Filter and sort suppliers list
   const filteredSuppliers = suppliers.filter(s => {
-    const matchesSearch = 
-      (s.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (s.contact_name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (s.phone || '').toLowerCase().includes(searchQuery.toLowerCase());
+    const q = searchQuery.trim().toLowerCase();
+    const linkedIds = supplierProductsMap.get(s.id);
+    const matchesProduct = q && linkedIds
+      ? Array.from(linkedIds).some(id => (itemById.get(id)?.name || '').toLowerCase().includes(q))
+      : false;
+
+    const matchesSearch =
+      !q ||
+      (s.name || '').toLowerCase().includes(q) ||
+      (s.contact_name || '').toLowerCase().includes(q) ||
+      (s.phone || '').toLowerCase().includes(q) ||
+      matchesProduct;
 
     const matchesStatus = 
       statusFilter === 'All' || 
@@ -257,7 +373,7 @@ CREATE POLICY "Enable write access for all authenticated users" ON public.suppli
           <Search size={18} color="#94a3b8" style={{ marginRight: '8px' }} />
           <input
             type="text"
-            placeholder="Search by supplier name, contact person or phone..."
+            placeholder="Search by supplier name, contact, phone, or product..."
             style={{ border: 'none !important', background: 'transparent !important', height: '36px !important', padding: '0 !important', flex: 1, boxShadow: 'none !important' }}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -341,6 +457,68 @@ CREATE POLICY "Enable write access for all authenticated users" ON public.suppli
                     <Clock size={15} style={{ color: '#94a3b8' }} />
                     <span>Lead Time: <span style={{ color: '#1e5c4f', fontWeight: 700 }}>{supplier.time_to_deliver || 'Next day'}</span></span>
                   </div>
+                  {(() => {
+                    const linkedIds = Array.from(supplierProductsMap.get(supplier.id) || []);
+                    const linkedItems = linkedIds
+                      .map(id => itemById.get(id))
+                      .filter(Boolean)
+                      .sort((a: any, b: any) => (a.name || '').localeCompare(b.name || ''));
+                    const preview = linkedItems.slice(0, 3);
+                    const remaining = linkedItems.length - preview.length;
+                    return (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px', paddingTop: '8px', borderTop: '1px dashed #e2e8f0' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <Package size={15} style={{ color: '#94a3b8', flexShrink: 0 }} />
+                          <span style={{ fontSize: '12.5px' }}>
+                            Products:{' '}
+                            <strong style={{ color: linkedItems.length > 0 ? '#0f172a' : '#94a3b8' }}>
+                              {linkedItems.length > 0 ? `${linkedItems.length} product${linkedItems.length === 1 ? '' : 's'}` : 'None selected'}
+                            </strong>
+                          </span>
+                        </div>
+                        {preview.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', paddingLeft: '23px' }}>
+                            {preview.map((it: any) => (
+                              <span
+                                key={it.id}
+                                style={{
+                                  fontSize: '11px',
+                                  padding: '2px 7px',
+                                  borderRadius: '10px',
+                                  backgroundColor: it.supplier_id === supplier.id ? '#ecfdf5' : '#f1f5f9',
+                                  color: it.supplier_id === supplier.id ? '#065f46' : '#334155',
+                                  border: `1px solid ${it.supplier_id === supplier.id ? '#a7f3d0' : '#e2e8f0'}`,
+                                  fontWeight: 600,
+                                  maxWidth: '140px',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap'
+                                }}
+                                title={it.supplier_id === supplier.id ? `${it.name} (Default supplier)` : it.name}
+                              >
+                                {it.name}
+                              </span>
+                            ))}
+                            {remaining > 0 && (
+                              <span
+                                style={{
+                                  fontSize: '11px',
+                                  padding: '2px 7px',
+                                  borderRadius: '10px',
+                                  backgroundColor: '#f8fafc',
+                                  color: '#64748b',
+                                  border: '1px solid #e2e8f0',
+                                  fontWeight: 600
+                                }}
+                              >
+                                +{remaining} more
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -368,7 +546,7 @@ CREATE POLICY "Enable write access for all authenticated users" ON public.suppli
       {/* Add/Edit Modal */}
       {showModal && (
         <div className="web-modal-overlay">
-          <div className="web-modal" style={{ maxWidth: '560px', textAlign: 'left' }}>
+          <div className="web-modal" style={{ maxWidth: '680px', width: '95%', maxHeight: '90vh', overflowY: 'auto', textAlign: 'left' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
               <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800 }}>{editingId ? 'Edit' : 'Add'} Supplier</h2>
               <button onClick={() => setShowModal(false)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b' }}>
@@ -489,6 +667,149 @@ CREATE POLICY "Enable write access for all authenticated users" ON public.suppli
                     style={{ width: '18px', height: '18px', cursor: 'pointer' }}
                   />
                   <label htmlFor="isActive" style={{ fontSize: '14px', fontWeight: 600, color: '#334155', cursor: 'pointer' }}>Active Supplier</label>
+                </div>
+              </div>
+
+              {/* Supplied Products Multi-Select */}
+              <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', flexWrap: 'wrap', gap: '8px' }}>
+                  <label style={{ fontSize: '13px', fontWeight: 700, color: '#334155', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <Package size={15} /> Products Supplied ({selectedProductIds.length} selected)
+                  </label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'inline-flex', border: '1px solid #cbd5e1', borderRadius: '6px', overflow: 'hidden', fontSize: '11.5px', fontWeight: 700 }}>
+                      <button
+                        type="button"
+                        onClick={() => setProductViewMode('all')}
+                        style={{
+                          padding: '3px 10px',
+                          border: 'none',
+                          cursor: 'pointer',
+                          background: productViewMode === 'all' ? 'var(--primary)' : '#ffffff',
+                          color: productViewMode === 'all' ? '#ffffff' : '#475569'
+                        }}
+                      >
+                        All ({catalogItems.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProductViewMode('selected')}
+                        style={{
+                          padding: '3px 10px',
+                          border: 'none',
+                          cursor: 'pointer',
+                          background: productViewMode === 'selected' ? 'var(--primary)' : '#ffffff',
+                          color: productViewMode === 'selected' ? '#ffffff' : '#475569'
+                        }}
+                      >
+                        Selected ({selectedProductIds.length})
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <p style={{ margin: '0 0 8px 0', fontSize: '11.5px', color: '#64748b' }}>
+                  Select all products that can be purchased from this supplier. This will not overwrite each product&apos;s default supplier.
+                </p>
+
+                <div style={{ display: 'flex', gap: '8px', marginBottom: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '0 10px', flex: 1, minWidth: '180px' }}>
+                    <Search size={14} color="#94a3b8" style={{ marginRight: '6px' }} />
+                    <input
+                      type="text"
+                      placeholder="Search products..."
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      style={{ border: 'none !important', background: 'transparent !important', height: '32px !important', padding: '0 !important', flex: 1, fontSize: '12.5px', boxShadow: 'none !important' }}
+                    />
+                  </div>
+                  <select
+                    value={productDeptFilter}
+                    onChange={(e) => setProductDeptFilter(e.target.value)}
+                    style={{ height: '34px', fontSize: '12.5px', padding: '0 8px', minWidth: '130px' }}
+                  >
+                    <option value="All">All Departments</option>
+                    {productDepartments.map(dept => (
+                      <option key={dept} value={dept}>{dept}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={selectFilteredProducts}
+                    style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', color: '#334155', padding: '5px 10px', borderRadius: '6px', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    Select Filtered
+                  </button>
+                  {selectedProductIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearSelectedProducts}
+                      style={{ background: 'transparent', border: '1px solid #fecdd3', color: '#be123c', padding: '5px 10px', borderRadius: '6px', fontSize: '11.5px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ maxHeight: '220px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                  {filteredModalProducts.length === 0 ? (
+                    <div style={{ padding: '20px', textAlign: 'center', fontSize: '12.5px', color: '#94a3b8' }}>
+                      No products match your filter.
+                    </div>
+                  ) : (
+                    filteredModalProducts.map((item: any) => {
+                      const isChecked = selectedProductIds.includes(item.id);
+                      const isDefaultForThis = editingId && item.supplier_id === editingId;
+                      const otherDefaultName = item.supplier_id && item.supplier_id !== editingId
+                        ? supplierNameById.get(item.supplier_id)
+                        : null;
+                      return (
+                        <label
+                          key={item.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            padding: '8px 12px',
+                            borderBottom: '1px solid #e2e8f0',
+                            backgroundColor: isChecked ? '#f0fdf4' : '#ffffff',
+                            cursor: 'pointer',
+                            fontSize: '13px'
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleProduct(item.id)}
+                              style={{ width: '16px', height: '16px', cursor: 'pointer', flexShrink: 0 }}
+                            />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 600, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {item.name}
+                              </div>
+                              <div style={{ fontSize: '11px', color: '#64748b' }}>
+                                {item.department || 'General'}{item.unit ? ` · ${item.unit}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                            {isDefaultForThis && (
+                              <span style={{ fontSize: '10.5px', fontWeight: 700, padding: '2px 7px', borderRadius: '10px', backgroundColor: '#dcfce7', color: '#166534', border: '1px solid #86efac' }}>
+                                Default Supplier
+                              </span>
+                            )}
+                            {otherDefaultName && (
+                              <span style={{ fontSize: '10.5px', fontWeight: 600, padding: '2px 7px', borderRadius: '10px', backgroundColor: '#f1f5f9', color: '#64748b', border: '1px solid #e2e8f0' }}>
+                                Default: {otherDefaultName}
+                              </span>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 

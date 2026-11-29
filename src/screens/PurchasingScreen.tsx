@@ -35,6 +35,7 @@ export default function PurchasingScreen({ user }: PurchasingScreenProps) {
   const [branches, setBranches] = useState<any[]>([]);
   const [locations, setLocations] = useState<any[]>([]);
   const [suppliers, setSuppliers] = useState<any[]>([]);
+  const [supplierItems, setSupplierItems] = useState<any[]>([]);
   const [allCatalogItems, setAllCatalogItems] = useState<any[]>([]);
   const [packagingOptions, setPackagingOptions] = useState<any[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
@@ -308,10 +309,11 @@ export default function PurchasingScreen({ user }: PurchasingScreenProps) {
         api.getAllCatalogItems ? api.getAllCatalogItems() : Promise.resolve({ success: false }),
         api.getVatRate ? api.getVatRate(user?.restaurant_id) : Promise.resolve({ success: false }),
         api.getAllItemPackagingOptions ? api.getAllItemPackagingOptions() : Promise.resolve({ success: true, data: [] }),
-        api.getDepartmentsList ? api.getDepartmentsList() : Promise.resolve({ success: false })
+        api.getDepartmentsList ? api.getDepartmentsList() : Promise.resolve({ success: false }),
+        api.getSupplierItems ? api.getSupplierItems() : Promise.resolve({ success: true, data: [] })
       ]);
 
-      const [branchRes, locRes, suppliersRes, catalogRes, vatRes, pkgRes, deptRes] = results.map(r => r.status === 'fulfilled' ? r.value : null);
+      const [branchRes, locRes, suppliersRes, catalogRes, vatRes, pkgRes, deptRes, supItemsRes] = results.map(r => r.status === 'fulfilled' ? r.value : null);
 
       if (branchRes?.success && branchRes.data) {
         setBranches(branchRes.data);
@@ -333,6 +335,9 @@ export default function PurchasingScreen({ user }: PurchasingScreenProps) {
       }
       if (deptRes?.success && deptRes.data) {
         setDepartments(deptRes.data.map((d: any) => typeof d === 'string' ? d : d.name));
+      }
+      if (supItemsRes?.success && supItemsRes.data) {
+        setSupplierItems(supItemsRes.data);
       }
     } catch (e) {
       console.error('Error loading master data for purchasing:', e);
@@ -852,19 +857,33 @@ export default function PurchasingScreen({ user }: PurchasingScreenProps) {
       return (i.name || '').toLowerCase().includes(q) || (i.unit || '').toLowerCase().includes(q);
     });
 
-    const supplierItems: any[] = [];
+    const linkedItemIds = new Set<string>();
+    if (matchedSupplierIds.size > 0) {
+      supplierItems.forEach((si: any) => {
+        if (matchedSupplierIds.has(si.supplier_id) && si.item_id) {
+          linkedItemIds.add(si.item_id);
+        }
+      });
+      packagingOptions.forEach((pkg: any) => {
+        if (matchedSupplierIds.has(pkg.supplier_id) && pkg.item_id) {
+          linkedItemIds.add(pkg.item_id);
+        }
+      });
+    }
+
+    const supplierItemsList: any[] = [];
     const otherItems: any[] = [];
 
     filtered.forEach(i => {
-      if (matchedSupplierIds.has(i.supplier_id)) {
-        supplierItems.push(i);
+      if (matchedSupplierIds.has(i.supplier_id) || linkedItemIds.has(i.id)) {
+        supplierItemsList.push(i);
       } else {
         otherItems.push(i);
       }
     });
 
-    return { supplierItemsForPo: supplierItems, otherItemsForPo: otherItems };
-  }, [allCatalogItems, poForm.supplier_id, suppliers, poItemSearch]);
+    return { supplierItemsForPo: supplierItemsList, otherItemsForPo: otherItems };
+  }, [allCatalogItems, poForm.supplier_id, suppliers, supplierItems, packagingOptions, poItemSearch]);
 
   return (
     <div className="dashboard-container">
