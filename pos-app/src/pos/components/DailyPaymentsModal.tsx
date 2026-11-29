@@ -177,6 +177,10 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   // --------------------------------------------------------------------------
   const [cashOutReason, setCashOutReason] = useState<'Bank' | 'Salary' | 'Loan'>('Bank');
   const [cashOutUserId, setCashOutUserId] = useState('');
+  const [cashOutPin, setCashOutPin] = useState('');
+  const [cashOutPinVerified, setCashOutPinVerified] = useState(false);
+  const [cashOutPinVerifying, setCashOutPinVerifying] = useState(false);
+  const [cashOutPinError, setCashOutPinError] = useState<string | null>(null);
   const [cashOutBankName, setCashOutBankName] = useState('');
   const [cashOutUsd, setCashOutUsd] = useState('');
   const [cashOutLbp, setCashOutLbp] = useState('');
@@ -481,6 +485,42 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   // --------------------------------------------------------------------------
   // CASH OUT HANDLERS
   // --------------------------------------------------------------------------
+  const handleSelectCashOutUser = (userId: string) => {
+    setCashOutUserId(userId);
+    setCashOutPin('');
+    setCashOutPinVerified(false);
+    setCashOutPinError(null);
+  };
+
+  const handleVerifyCashOutPin = async () => {
+    if (!cashOutUserId) {
+      setCashOutPinError('Please select a user first.');
+      return;
+    }
+    if (!cashOutPin.trim()) {
+      setCashOutPinError('Please enter your PIN code.');
+      return;
+    }
+
+    setCashOutPinVerifying(true);
+    setCashOutPinError(null);
+    try {
+      const res = await verifyUserPin(cashOutUserId, cashOutPin);
+      if (res.success) {
+        setCashOutPinVerified(true);
+        setCashOutPinError(null);
+      } else {
+        setCashOutPinVerified(false);
+        setCashOutPinError(res.error || 'Invalid PIN code. Please try again.');
+      }
+    } catch (err: any) {
+      setCashOutPinVerified(false);
+      setCashOutPinError(err?.message || 'Verification failed');
+    } finally {
+      setCashOutPinVerifying(false);
+    }
+  };
+
   const handleSubmitCashOut = async (e: React.FormEvent) => {
     e.preventDefault();
     const usd = parseFloat(cashOutUsd) || 0;
@@ -503,12 +543,20 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
         setErrorMsg('Please select an employee recipient for Salary.');
         return;
       }
+      if (!cashOutPinVerified) {
+        setErrorMsg('PIN must be entered and verified by the selected user before submitting Cash Out.');
+        return;
+      }
       const emp = branchUsers.find(u => u.id === cashOutUserId);
       payeeName = emp ? (emp.display_name || emp.name) : 'Employee Salary';
     } else if (cashOutReason === 'Loan') {
       recordType = 'Cashout Loan';
       if (!cashOutUserId) {
         setErrorMsg('Please select an employee recipient for Loan.');
+        return;
+      }
+      if (!cashOutPinVerified) {
+        setErrorMsg('PIN must be entered and verified by the selected user before submitting Cash Out.');
         return;
       }
       const emp = branchUsers.find(u => u.id === cashOutUserId);
@@ -535,6 +583,9 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       if (res.success) {
         setSuccessMsg(`Cash Out (${cashOutReason}: ${payeeName}) of ${usd > 0 ? `$${usd.toFixed(2)}` : ''} ${lbp > 0 ? `${lbp.toLocaleString()} LBP` : ''} recorded successfully!`);
         setCashOutUserId('');
+        setCashOutPin('');
+        setCashOutPinVerified(false);
+        setCashOutPinError(null);
         setCashOutBankName('');
         setCashOutUsd('');
         setCashOutLbp('');
@@ -2000,68 +2051,139 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                 {/* Recipient Details based on Reason */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                   {cashOutReason === 'Bank' ? (
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                        Bank Name / Details *
-                      </label>
-                      <input
-                        type="text"
-                        value={cashOutBankName}
-                        onChange={(e) => setCashOutBankName(e.target.value)}
-                        placeholder="e.g. Bank, Petty Cash..."
-                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
-                      />
-                      <div className="flex items-center gap-2 mt-2 flex-wrap">
-                        {['Bank', 'Petty Cash'].map(bank => (
-                          <button
-                            key={bank}
-                            type="button"
-                            onClick={() => setCashOutBankName(bank)}
-                            className={`px-3 py-1 border text-xs font-bold rounded-lg cursor-pointer transition shadow-2xs ${
-                              cashOutBankName === bank
-                                ? 'bg-amber-100 border-amber-600 text-amber-950 ring-1 ring-amber-500'
-                                : 'bg-white hover:bg-amber-50 border-slate-200 text-slate-700'
-                            }`}
-                          >
-                            {bank}
-                          </button>
-                        ))}
+                    <>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                          Bank Name / Details *
+                        </label>
+                        <input
+                          type="text"
+                          value={cashOutBankName}
+                          onChange={(e) => setCashOutBankName(e.target.value)}
+                          placeholder="e.g. Bank, Petty Cash..."
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                        />
+                        <div className="flex items-center gap-2 mt-2 flex-wrap">
+                          {['Bank', 'Petty Cash'].map(bank => (
+                            <button
+                              key={bank}
+                              type="button"
+                              onClick={() => setCashOutBankName(bank)}
+                              className={`px-3 py-1 border text-xs font-bold rounded-lg cursor-pointer transition shadow-2xs ${
+                                cashOutBankName === bank
+                                  ? 'bg-amber-100 border-amber-600 text-amber-950 ring-1 ring-amber-500'
+                                  : 'bg-white hover:bg-amber-50 border-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {bank}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  ) : (
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                        Employee Recipient ({cashOutReason}) *
-                      </label>
-                      <select
-                        value={cashOutUserId}
-                        onChange={(e) => setCashOutUserId(e.target.value)}
-                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
-                      >
-                        <option value="">-- Select Employee --</option>
-                        {branchUsers.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.display_name || u.name} {u.role ? `(${u.role})` : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
 
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Notes / Description</label>
-                    <input
-                      type="text"
-                      value={cashOutNotes}
-                      onChange={(e) => setCashOutNotes(e.target.value)}
-                      placeholder={`e.g. ${cashOutReason} withdrawal details`}
-                      className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
-                    />
-                  </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Notes / Description</label>
+                        <input
+                          type="text"
+                          value={cashOutNotes}
+                          onChange={(e) => setCashOutNotes(e.target.value)}
+                          placeholder={`e.g. ${cashOutReason} withdrawal details`}
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                          Employee Recipient ({cashOutReason}) *
+                        </label>
+                        <select
+                          value={cashOutUserId}
+                          onChange={(e) => handleSelectCashOutUser(e.target.value)}
+                          className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                        >
+                          <option value="">-- Select Employee --</option>
+                          {branchUsers.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.display_name || u.name} {u.role ? `(${u.role})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* PIN Entry & Verification (matches Cash In) */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                          Staff Member PIN Code *
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <div className="relative flex-1">
+                            <input
+                              type="password"
+                              inputMode="numeric"
+                              maxLength={8}
+                              disabled={!cashOutUserId || cashOutPinVerified}
+                              value={cashOutPin}
+                              onChange={(e) => {
+                                setCashOutPin(e.target.value);
+                                setCashOutPinVerified(false);
+                                setCashOutPinError(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleVerifyCashOutPin();
+                                }
+                              }}
+                              placeholder={cashOutUserId ? 'Enter PIN code' : 'Select user first'}
+                              className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
+                            />
+                            <Lock size={14} className="absolute right-3 top-3 text-slate-400 pointer-events-none" />
+                          </div>
+
+                          {!cashOutPinVerified ? (
+                            <button
+                              type="button"
+                              onClick={handleVerifyCashOutPin}
+                              disabled={!cashOutUserId || !cashOutPin.trim() || cashOutPinVerifying}
+                              className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-200 text-white disabled:text-slate-400 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap"
+                            >
+                              {cashOutPinVerifying ? (
+                                <RefreshCw size={13} className="animate-spin" />
+                              ) : (
+                                <Check size={14} />
+                              )}
+                              <span>Verify PIN</span>
+                            </button>
+                          ) : (
+                            <div className="px-3.5 py-2.5 bg-emerald-100 border border-emerald-300 text-emerald-800 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-2xs whitespace-nowrap">
+                              <CheckCircle2 size={15} className="text-emerald-700" />
+                              <span>PIN Accepted</span>
+                            </div>
+                          )}
+                        </div>
+
+                        {cashOutPinError && (
+                          <p className="text-[11px] text-rose-600 font-bold mt-1.5 flex items-center gap-1">
+                            <AlertCircle size={12} />
+                            {cashOutPinError}
+                          </p>
+                        )}
+
+                        {cashOutPinVerified && (
+                          <p className="text-[11px] text-emerald-700 font-bold mt-1.5 flex items-center gap-1">
+                            <CheckCircle2 size={12} />
+                            Authorized by {branchUsers.find(u => u.id === cashOutUserId)?.display_name || branchUsers.find(u => u.id === cashOutUserId)?.name}
+                          </p>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {/* Amount inputs */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-amber-200/60">
+                <div className={`grid grid-cols-1 ${cashOutReason === 'Bank' ? 'sm:grid-cols-2' : 'sm:grid-cols-2 md:grid-cols-3'} gap-4 pt-2 border-t border-amber-200/60`}>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Amount USD ($)</label>
                     <div className="relative">
@@ -2069,10 +2191,11 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         type="number"
                         step="any"
                         min="0"
+                        disabled={cashOutReason !== 'Bank' && !cashOutPinVerified}
                         value={cashOutUsd}
                         onChange={(e) => setCashOutUsd(e.target.value)}
                         placeholder="0.00"
-                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
                       />
                       <span className="absolute right-3 top-2 text-xs font-bold text-slate-400">$</span>
                     </div>
@@ -2085,20 +2208,35 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         type="number"
                         step="any"
                         min="0"
+                        disabled={cashOutReason !== 'Bank' && !cashOutPinVerified}
                         value={cashOutLbp}
                         onChange={(e) => setCashOutLbp(e.target.value)}
                         placeholder="0"
-                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
                       />
                       <span className="absolute right-3 top-2 text-[10px] font-bold text-slate-400">LBP</span>
                     </div>
                   </div>
+
+                  {cashOutReason !== 'Bank' && (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Notes / Description</label>
+                      <input
+                        type="text"
+                        disabled={!cashOutPinVerified}
+                        value={cashOutNotes}
+                        onChange={(e) => setCashOutNotes(e.target.value)}
+                        placeholder={`e.g. ${cashOutReason} withdrawal details`}
+                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex justify-end pt-2">
                   <button
                     type="submit"
-                    disabled={submitting || ((parseFloat(cashOutUsd) || 0) <= 0 && (parseFloat(cashOutLbp) || 0) <= 0)}
+                    disabled={submitting || (cashOutReason !== 'Bank' && !cashOutPinVerified) || ((parseFloat(cashOutUsd) || 0) <= 0 && (parseFloat(cashOutLbp) || 0) <= 0)}
                     className="px-6 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-slate-200 text-white disabled:text-slate-400 font-black text-xs transition shadow-xs cursor-pointer flex items-center gap-2"
                   >
                     {submitting ? <RefreshCw size={14} className="animate-spin" /> : <Plus size={14} />}

@@ -94,6 +94,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     let isMounted = true;
     setLoading(true);
     setErrorMessage(null);
+    setSelectedMethod(PAYMENT_METHODS[0]);
     setStagedTenders([]);
     setIsSplitMode(false);
 

@@ -150,6 +150,13 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   const rate = exchangeRate && exchangeRate > 0 ? exchangeRate : 90000;
   const totalLbp = useMemo(() => Math.round(totalUsd * rate), [totalUsd, rate]);
 
+  // Always default to Cash USD whenever the payment modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedMethod("cash_usd");
+    }
+  }, [isOpen]);
+
   // Reset tender input, client name, and schedule when modal opens or method changes
   useEffect(() => {
     if (!isOpen) return;

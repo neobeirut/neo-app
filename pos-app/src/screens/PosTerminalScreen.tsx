@@ -5662,17 +5662,6 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 compact
                 className="px-1.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold flex items-center justify-center cursor-pointer transition shadow-xs"
               />
-              {/* User Profile & Switch / Logout Button */}
-              <button
-                type="button"
-                onClick={() => setIsSecurityModalOpen(true)}
-                className="flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-xs font-bold transition active:scale-95 cursor-pointer shadow-xs shrink-0"
-                title={`Logged in as ${activeCashier?.name || user?.name || 'Cashier'} — Click to Switch User or Log Out (Shift stays open)`}
-              >
-                <span>👤</span>
-                <span className="hidden 2xl:inline font-bold text-slate-700 truncate max-w-[90px]">{activeCashier?.name || user?.name || 'Staff'}</span>
-                <span className="text-[10px] text-slate-400">▼</span>
-              </button>
             </div>
 
             {/* Background Sync Pill */}
@@ -6403,20 +6392,11 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         {/* RIGHT PANEL: TICKET CART & CHECKOUT (35% Width) */}
         <div className={`${isPortrait ? 'w-[44%]' : 'w-[35%]'} min-w-0 flex flex-col h-full bg-white border-l border-[#E0E3DF] overflow-hidden shadow-lg`}>
           {/* TICKET HEADER & UNIFIED SMART CHANNEL BAR */}
-          <div className="p-2 sm:p-3 border-b border-[#E0E3DF] space-y-1.5 sm:space-y-2 bg-white flex-shrink-0 min-w-0">
-
-            {(editingOrderId || activeTableContext) && (
-              <div className="flex justify-end px-3 py-1.5">
-                <button type="button" onClick={handleCancelEdit} disabled={isSubmitting}
-                  className="text-xs font-bold text-[#242B28] hover:bg-slate-200 bg-[#F5F6F4] px-3 py-2 rounded border border-[#E0E3DF] disabled:opacity-50 cursor-pointer">
-                  Cancel Edit
-                </button>
-              </div>
-            )}
+          <div className="px-2 sm:px-3 py-1.5 sm:py-2 border-b border-[#E0E3DF] space-y-1.5 bg-white flex-shrink-0 min-w-0">
 
             {/* TICKET ACTIONS & STATUS HEADER BAR */}
-            <div className="flex flex-wrap items-center justify-between gap-1 min-w-0">
-              <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center justify-between gap-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                 <span className="text-sm font-black uppercase text-[#242B28] tracking-wider">
                   Current Order
                 </span>
@@ -6440,78 +6420,23 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1 min-w-0">
-                {/* Table # and Seats info — shown when a table context is active */}
-                {activeTableContext && (
-                  <div className="flex flex-wrap items-center gap-1 min-w-0">
-                    <span style={{ color: primaryColor }} className="font-black text-sm flex items-center gap-1">
-                      🪑 <span>{activeTableContext.tableCode ? (
-                        activeTableContext.tableCode.toLowerCase().startsWith('table')
-                          ? activeTableContext.tableCode
-                          : `Table ${activeTableContext.tableCode.replace(/^[Tt]/, '')}`
-                      ) : 'Table'}</span>
-                    </span>
-                    {activeTableContext.guestCount ? (
-                      <span className="px-1.5 py-0.5 rounded bg-[#F5F6F4] text-[#242B28] text-xs font-bold border border-[#E0E3DF]">
-                        {activeTableContext.guestCount} {activeTableContext.guestCount === 1 ? 'Seat' : 'Seats'}
-                      </span>
-                    ) : null}
-                    {isCurrentTableBillRequested && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-xs font-black border border-amber-300 animate-pulse">
-                        🧾 Bill
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setIsTransferModalOpen(true)}
-                      className="px-1.5 py-0.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-bold border border-sky-300 flex items-center gap-0.5 transition active:scale-95 cursor-pointer shrink-0"
-                      title="Transfer Table or Move Selected Items"
-                    >
-                      <span>🔄</span>
-                      <span>Transfer</span>
-                    </button>
-                    {/* CANCEL EDIT / DISCARD DRAFT BUTTON FOR TABLE */}
-                    {ticketItems.some(i => (!i.isOrdered && !i.isHoldSeparator && i.name !== 'HOLD') || (Number(i.originalQty || 0) > 0 && i.qty > Number(i.originalQty))) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const reverted = ticketItems
-                            .filter(i => (i.isOrdered && Number(i.originalQty || 0) > 0) || i.isHoldSeparator)
-                            .map(i => ({
-                              ...i,
-                              qty: Number(i.originalQty || 0) > 0 ? Number(i.originalQty) : i.qty
-                            }));
-                          setTicketItems(reverted);
-                        }}
-                        className="px-1.5 py-0.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black border border-rose-300 flex items-center gap-0.5 transition active:scale-95 cursor-pointer shrink-0"
-                        title="Discard unplaced draft quantity changes and new items"
-                      >
-                        <span>✕</span>
-                        <span>Cancel Edit</span>
-                      </button>
-                    )}
-                    {/* EXIT TABLE TO FLOOR (Leaves placed items intact) */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveTableContext(null);
-                        setTicketItems([]);
-                        setPosActiveView('tables');
-                        refreshFloorTables().catch(() => {});
-                      }}
-                      className="px-1.5 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-300 flex items-center gap-0.5 transition active:scale-95 cursor-pointer shrink-0"
-                      title="Close table editor and view Floor Plan"
-                    >
-                      <span>Exit</span>
-                    </button>
-                  </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {(editingOrderId || activeTableContext) && (
+                  <button
+                    type="button"
+                    onClick={handleCancelEdit}
+                    disabled={isSubmitting}
+                    className="text-xs font-bold text-[#242B28] hover:bg-slate-200 bg-[#F5F6F4] px-2.5 py-1 rounded-lg border border-[#E0E3DF] disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    Cancel Edit
+                  </button>
                 )}
                 {!activeTableContext && (ticketItems.length > 0 || customerName || customerPhone || deliveryAddress || editingOrderId) && (
                   <button
                     type="button"
                     onClick={handleResetCart}
                     disabled={isSubmitting || !isShiftOpen}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition-all active:scale-95 flex items-center gap-1 shadow-sm ${
+                    className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition-all active:scale-95 flex items-center gap-1 shadow-sm shrink-0 ${
                       isSubmitting || !isShiftOpen
                         ? 'bg-slate-100 text-slate-400 border border-slate-200 opacity-50 cursor-not-allowed'
                         : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 cursor-pointer'
@@ -6523,6 +6448,72 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 )}
               </div>
             </div>
+
+            {/* Table # and Seats info — shown when a table context is active */}
+            {activeTableContext && (
+              <div className="flex flex-wrap items-center gap-1 min-w-0">
+                <span style={{ color: primaryColor }} className="font-black text-sm flex items-center gap-1">
+                  🪑 <span>{activeTableContext.tableCode ? (
+                    activeTableContext.tableCode.toLowerCase().startsWith('table')
+                      ? activeTableContext.tableCode
+                      : `Table ${activeTableContext.tableCode.replace(/^[Tt]/, '')}`
+                  ) : 'Table'}</span>
+                </span>
+                {activeTableContext.guestCount ? (
+                  <span className="px-1.5 py-0.5 rounded bg-[#F5F6F4] text-[#242B28] text-xs font-bold border border-[#E0E3DF]">
+                    {activeTableContext.guestCount} {activeTableContext.guestCount === 1 ? 'Seat' : 'Seats'}
+                  </span>
+                ) : null}
+                {isCurrentTableBillRequested && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-xs font-black border border-amber-300 animate-pulse">
+                    🧾 Bill
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsTransferModalOpen(true)}
+                  className="px-1.5 py-0.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-bold border border-sky-300 flex items-center gap-0.5 transition active:scale-95 cursor-pointer shrink-0"
+                  title="Transfer Table or Move Selected Items"
+                >
+                  <span>🔄</span>
+                  <span>Transfer</span>
+                </button>
+                {/* CANCEL EDIT / DISCARD DRAFT BUTTON FOR TABLE */}
+                {ticketItems.some(i => (!i.isOrdered && !i.isHoldSeparator && i.name !== 'HOLD') || (Number(i.originalQty || 0) > 0 && i.qty > Number(i.originalQty))) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const reverted = ticketItems
+                        .filter(i => (i.isOrdered && Number(i.originalQty || 0) > 0) || i.isHoldSeparator)
+                        .map(i => ({
+                          ...i,
+                          qty: Number(i.originalQty || 0) > 0 ? Number(i.originalQty) : i.qty
+                        }));
+                      setTicketItems(reverted);
+                    }}
+                    className="px-1.5 py-0.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black border border-rose-300 flex items-center gap-0.5 transition active:scale-95 cursor-pointer shrink-0"
+                    title="Discard unplaced draft quantity changes and new items"
+                  >
+                    <span>✕</span>
+                    <span>Cancel Edit</span>
+                  </button>
+                )}
+                {/* EXIT TABLE TO FLOOR (Leaves placed items intact) */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTableContext(null);
+                    setTicketItems([]);
+                    setPosActiveView('tables');
+                    refreshFloorTables().catch(() => {});
+                  }}
+                  className="px-1.5 py-0.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-300 flex items-center gap-0.5 transition active:scale-95 cursor-pointer shrink-0"
+                  title="Close table editor and view Floor Plan"
+                >
+                  <span>Exit</span>
+                </button>
+              </div>
+            )}
 
             {/* UNIFIED SMART CHANNEL BAR & CUSTOMER FIELDS (Hidden when at a Dine-In Table) */}
             {!activeTableContext && (
