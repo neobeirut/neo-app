@@ -326,39 +326,42 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
       }
     });
 
-    // Deduplicate by normalized table code: a physical table can only ever appear ONCE
-    const tableOrdersMap = new Map<string, FlowPosOrder>();
+    // Deduplicate by order ID (and collapse synthetic floor-table fallbacks onto real orders for the same table),
+    // while NEVER silently hiding a distinct open order with its own ID.
+    const seenOrderIds = new Set<string>();
+    const realOrderTableCodes = new Set<string>();
+    const deduped: FlowPosOrder[] = [];
+
     for (const o of list) {
+      const idKey = String(o.id);
+      if (seenOrderIds.has(idKey)) continue;
       const rawCode = (o.tableLabel || (o.customerName ? o.customerName.replace(/^Table\s*/i, '') : '')).trim().toUpperCase().replace(/^T/i, '');
       if (!rawCode) continue;
 
-      if (!tableOrdersMap.has(rawCode)) {
-        tableOrdersMap.set(rawCode, o);
-      } else {
-        const existing = tableOrdersMap.get(rawCode)!;
-        // Check which one is authoritative:
-        const existingHasGhostItem = (existing.items || []).some((it: any) => (it.name || '').trim().toLowerCase() === 'item');
-        const candidateHasGhostItem = (o.items || []).some((it: any) => (it.name || '').trim().toLowerCase() === 'item');
-        if (existingHasGhostItem && !candidateHasGhostItem) {
-          tableOrdersMap.set(rawCode, o);
-        } else if (!existingHasGhostItem && candidateHasGhostItem) {
-          // Keep existing
-        } else {
-          // Prefer order with a named waiter (not default anonymous Cashier)
-          const existingHasWaiter = existing.waiterName && existing.waiterName !== 'Cashier';
-          const candidateHasWaiter = o.waiterName && o.waiterName !== 'Cashier';
-          if (!existingHasWaiter && candidateHasWaiter) {
-            tableOrdersMap.set(rawCode, o);
-          } else if ((o.items?.length || 0) > (existing.items?.length || 0)) {
-            tableOrdersMap.set(rawCode, o);
-          }
-        }
+      const isSynthetic = idKey.startsWith('table-');
+      if (!isSynthetic) {
+        seenOrderIds.add(idKey);
+        realOrderTableCodes.add(rawCode);
+        deduped.push(o);
       }
     }
 
-    return Array.from(tableOrdersMap.entries())
-      .sort(([codeA], [codeB]) => codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' }))
-      .map(([, o]) => o);
+    for (const o of list) {
+      const idKey = String(o.id);
+      if (seenOrderIds.has(idKey)) continue;
+      const rawCode = (o.tableLabel || (o.customerName ? o.customerName.replace(/^Table\s*/i, '') : '')).trim().toUpperCase().replace(/^T/i, '');
+      if (!rawCode || realOrderTableCodes.has(rawCode)) continue;
+
+      seenOrderIds.add(idKey);
+      realOrderTableCodes.add(rawCode);
+      deduped.push(o);
+    }
+
+    return deduped.sort((a, b) => {
+      const codeA = (a.tableLabel || (a.customerName ? a.customerName.replace(/^Table\s*/i, '') : '')).trim().toUpperCase().replace(/^T/i, '');
+      const codeB = (b.tableLabel || (b.customerName ? b.customerName.replace(/^Table\s*/i, '') : '')).trim().toUpperCase().replace(/^T/i, '');
+      return codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' });
+    });
   }, [openTableOrders, tables, cashierName, settledKeys]);
 
   // Synchronize active open tables count to POS header and top buttons
@@ -578,116 +581,6 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
         </div>
       )}
 
-      {/* Subheader Toolbar */}
-      <div className="px-4 py-2 bg-white border-b border-slate-200 flex items-center justify-between flex-shrink-0 shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5 text-xs text-slate-800 font-bold">
-            <MapPin className="w-4 h-4 text-amber-500" />
-            <span>{branchName}</span>
-          </div>
-
-          {/* PRIMARY SWITCHER: OPEN TABLES vs FLOOR PLAN */}
-          <div className="flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200 ml-2">
-            <button
-              type="button"
-              onClick={() => setMainTab('open_tables')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-black transition flex items-center gap-1.5 cursor-pointer ${
-                mainTab === 'open_tables'
-                  ? 'bg-amber-500 text-slate-950 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <span>🪑</span>
-              <span>Open Tables</span>
-              <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                mainTab === 'open_tables' ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-100 text-amber-800'
-              }`}>
-                {displayOpenTables.length}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={true}
-              className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-400 opacity-50 cursor-not-allowed flex items-center gap-1.5"
-              title="Floor Plan is temporarily disabled"
-            >
-              <span>🗺️</span>
-              <span>Floor Plan</span>
-              <span className="text-[9px] uppercase tracking-wider px-1 py-0.5 rounded bg-slate-200 text-slate-500 font-bold">Disabled</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Operational Indicators & Actions */}
-        <div className="flex items-center gap-2.5">
-          {/* Quick Metrics Pills */}
-          <div className="hidden lg:flex items-center gap-2 text-[11px] font-bold bg-slate-100 px-2.5 py-1 rounded-xl border border-slate-200">
-            {openCount > 0 && (
-              <>
-                <span className="text-sky-700 font-black">{openCount} Open (No Order)</span>
-                <span className="text-slate-300">•</span>
-              </>
-            )}
-            <span className="text-rose-700 font-black">{occupiedCount} Seated</span>
-            {billCount > 0 && (
-              <>
-                <span className="text-slate-300">•</span>
-                <span className="text-amber-700 font-black animate-pulse">{billCount} Bill</span>
-              </>
-            )}
-            <span className="text-slate-300">•</span>
-            <span className="text-slate-700 font-semibold">{totalGuests} Guests</span>
-            {totalDue > 0 && (
-              <>
-                <span className="text-slate-300">•</span>
-                <span className="text-amber-700 font-black">${totalDue.toFixed(2)} Due</span>
-              </>
-            )}
-          </div>
-
-          {/* Manager Table Sync Reconciliation Alert (Rule 11) */}
-          {pendingSyncs.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowSyncModal(true)}
-              className="px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black transition flex items-center gap-1.5 animate-pulse cursor-pointer shadow-xs"
-              title="Review and reconcile out-of-sync table sessions"
-            >
-              <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-              <span>{pendingSyncs.length} PENDING</span>
-            </button>
-          )}
-
-          {/* Admin Floor Plan Editor Toggle */}
-          {mainTab === 'floor_plan' && isTableAdmin && (
-            <button
-              type="button"
-              onClick={() => setIsEditorOpen(true)}
-              className="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition flex items-center gap-1.5 border border-slate-300 cursor-pointer shadow-xs"
-              title="Design Floor Plan (Admin Only)"
-            >
-              <Sliders className="w-3.5 h-3.5 text-amber-600" />
-              <span>Edit Floor</span>
-            </button>
-          )}
-
-          {/* Refresh Button */}
-          <button
-            type="button"
-            onClick={() => {
-              fetchState();
-              refreshOrders();
-            }}
-            disabled={loading}
-            className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 border border-slate-200 transition cursor-pointer shadow-xs"
-            title="Refresh floor state and orders"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </div>
-
       {/* DEDICATED PROMINENT FLOOR AREAS BAR (Displayed when in Floor Plan mode) */}
       {mainTab === 'floor_plan' && areas.length > 0 && (
         <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-3 flex-shrink-0">
@@ -755,34 +648,45 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
       {/* MAIN TWO-COLUMN SPLIT: LEFT OPEN TABLES, RIGHT TABLE KEYPAD PANEL */}
       <div className="flex-1 flex overflow-hidden min-h-0">
         {/* LEFT COLUMN: OPEN TABLES (OR FLOOR PLAN IF EVER RE-ENABLED) */}
-        <div className="flex-1 flex flex-col h-full bg-[#F5F6F4] overflow-y-auto p-2 sm:p-3 border-r border-slate-200">
+        <div className="flex-1 flex flex-col h-full bg-[#E2E6E1] overflow-hidden border-r border-slate-200">
           {errorMsg && (
-            <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+            <div className="m-2 sm:m-3 mb-0 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex-shrink-0">
               {errorMsg}
             </div>
           )}
 
           {mainTab === 'floor_plan' ? (
-            <FloorPlan
-              tables={filteredTables}
-              viewMode={viewMode}
-              selectedTableId={selectedTableId}
-              onTableClick={handleTableClick}
-            />
+            <div className="flex-1 overflow-y-auto p-2 sm:p-3">
+              <FloorPlan
+                tables={filteredTables}
+                viewMode={viewMode}
+                selectedTableId={selectedTableId}
+                onTableClick={handleTableClick}
+              />
+            </div>
           ) : (
-            <div className="space-y-2.5 max-w-7xl mx-auto w-full flex-1 flex flex-col">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-200 flex-shrink-0">
+            <div className="w-full flex-1 flex flex-col min-h-0">
+              <div className="px-3 py-2 bg-[#F5F6F4] flex items-center justify-between border-b border-slate-300 flex-shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-black text-slate-900">🪑 Active Tables</span>
                   <span className="px-2 py-0.5 rounded-full text-xs font-black bg-amber-100 text-amber-900 border border-amber-300">{displayOpenTables.length} Open</span>
                 </div>
-                <button type="button" onClick={() => { refreshOrders(); fetchState(); }} className="p-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 transition border border-slate-200 cursor-pointer shadow-xs" title="Refresh">
-                  <RefreshCw className="w-3.5 h-3.5" />
-                </button>
+                {pendingSyncs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSyncModal(true)}
+                    className="px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black transition flex items-center gap-1.5 animate-pulse cursor-pointer shadow-xs"
+                    title="Review and reconcile out-of-sync table sessions"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                    <span>{pendingSyncs.length} PENDING</span>
+                  </button>
+                )}
               </div>
 
+              <div className="flex-1 overflow-y-auto p-2.5 sm:p-3 bg-[#E2E6E1]">
               {displayOpenTables.length === 0 ? (
-                <div className="flex-1 flex flex-col items-center justify-center text-center p-8 max-w-md mx-auto my-auto">
+                <div className="h-full flex flex-col items-center justify-center text-center p-8 max-w-md mx-auto">
                   <div className="w-16 h-16 rounded-2xl bg-white border border-slate-200 flex items-center justify-center text-3xl mb-3 shadow-xs">
                     🪑
                   </div>
@@ -792,7 +696,7 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid gap-2" style={{gridTemplateColumns:'repeat(auto-fill,minmax(130px,1fr))'}}>
+                <div className="grid gap-2 max-w-7xl mx-auto" style={{gridTemplateColumns:'repeat(auto-fill,minmax(130px,1fr))'}}>
                   {displayOpenTables.map(order => {
                     const tableCode = order.tableLabel || (order.customerName ? order.customerName.replace(/^Table\s*/i, '') : '1');
                     const matched = tables.find(t => t.table_code === tableCode || t.commerce_order_id === Number(order.id));
@@ -899,6 +803,7 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
                   })}
                 </div>
               )}
+              </div>
             </div>
           )}
         </div>
