@@ -28,14 +28,6 @@ export const PAYMENT_METHODS: PaymentMethodOption[] = [
     iconName: 'Banknote'
   },
   {
-    id: 'card',
-    name: 'Card',
-    label: 'Credit / Debit Card',
-    category: 'direct',
-    currency: 'USD',
-    iconName: 'CreditCard'
-  },
-  {
     id: 'whish',
     name: 'Whish',
     label: 'Whish Money',

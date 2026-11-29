@@ -459,7 +459,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             <label className="text-xs font-black uppercase tracking-wider text-slate-600 mb-2.5 block">
               Select Payment Method
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
               {PAYMENT_METHODS.map(method => {
                 const isLbpDisabled = method.currency === 'LBP' && (!exchangeRate || exchangeRate <= 0);
                 return (

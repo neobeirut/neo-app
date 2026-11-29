@@ -78,7 +78,7 @@ export interface TerminalPaymentModalProps {
   onOpenShift?: () => void;
 }
 
-type PaymentMethodKey = "cash_usd" | "cash_lbp" | "card" | "whish" | "on_account";
+type PaymentMethodKey = "cash_usd" | "cash_lbp" | "whish" | "on_account";
 
 export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   isOpen,
@@ -405,12 +405,6 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
       tenderedCurr = "LBP";
       changeAmt = Math.round(changeDueLbp);
       changeCurr = "LBP";
-    } else if (selectedMethod === "card") {
-      paymentMethodLabel = "Card";
-      tenderedAmt = totalUsd;
-      tenderedCurr = "USD";
-      changeAmt = 0;
-      changeCurr = "USD";
     } else if (selectedMethod === "whish") {
       paymentMethodLabel = "Whish";
       tenderedAmt = totalUsd;
@@ -634,7 +628,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
             <label className="text-[11px] font-black uppercase tracking-wider text-slate-700 mb-1.5 block">
               Choose Payment Currency & Method:
             </label>
-            <div className="grid grid-cols-5 gap-2">
+            <div className="grid grid-cols-4 gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedMethod("cash_usd")}
@@ -675,25 +669,6 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 <div className="text-[10px] text-slate-500 font-mono truncate">
                   {totalLbp.toLocaleString()} L.L.
                 </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSelectedMethod("card")}
-                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                  selectedMethod === "card"
-                    ? "bg-blue-50 border-blue-600 text-blue-900 shadow-xs ring-2 ring-blue-500/20"
-                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs"
-                }`}
-              >
-                <div className="flex items-center justify-between mb-0.5">
-                  <span className="text-base">💳</span>
-                  <span className="text-[9px] font-black uppercase text-blue-400 bg-blue-900/40 px-1 py-0.2 rounded">
-                    POS
-                  </span>
-                </div>
-                <div className="text-xs font-black truncate">Credit Card</div>
-                <div className="text-[10px] text-slate-500 font-mono">Exact Charge</div>
               </button>
 
               <button
@@ -1088,11 +1063,9 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
             </div>
           ) : (
             <div className="p-4 rounded-xl bg-white border border-slate-200 text-center space-y-2">
-              <div className="text-2xl">{selectedMethod === "card" ? "💳" : "🟣"}</div>
+              <div className="text-2xl">🟣</div>
               <h4 className="font-extrabold text-sm text-slate-900">
-                {selectedMethod === "card"
-                  ? "Charge Exact Amount on Bank POS Terminal"
-                  : "Collect Exact Whish Money Transfer"}
+                Collect Exact Whish Money Transfer
               </h4>
               <p className="text-xs text-slate-500">
                 Amount: <strong className="text-slate-900">${totalUsd.toFixed(2)}</strong> (

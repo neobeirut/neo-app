@@ -1346,10 +1346,10 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   };
 
   // Helper to render locked / read-only fields from Daily Payments
-  const renderReadOnlyField = (label: string, value: string | number, suffix?: string, subtitle?: string) => {
+  const renderReadOnlyField = (label: string, value: string | number, suffix?: string, subtitle?: string, className?: string) => {
     const numVal = Number(value) || 0;
     return (
-      <div className="p-2 rounded-xl border border-slate-200 bg-slate-50/90 flex items-center justify-between min-h-[42px] select-none">
+      <div className={`p-2 rounded-xl border border-slate-200 bg-slate-50/90 flex items-center justify-between min-h-[42px] select-none ${className || ''}`}>
         <div className="min-w-0 pr-1.5 flex-1">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 truncate">
@@ -1946,8 +1946,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
                   {renderTouchField('creditCardLbp', 'Credit Card LBP', creditCardLbp, 'LBP')}
 
                   {/* ON CREDIT / RECEIVABLES */}
-                  {renderReadOnlyField('On Credit USD', onCreditLbpInUsd, '$', 'Receivable')}
-                  {renderReadOnlyField('On Credit LBP', onCreditLbp, 'LBP', 'Receivable')}
+                  {renderReadOnlyField('On Credit USD', onCreditLbpInUsd, '$', 'Receivable', 'col-span-2')}
 
                   {/* EQUATION FORMULA SUMMARY WITH DAILY SALES EXPLICITLY INCLUDED */}
                   <div className="col-span-2 p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs font-mono text-slate-700">
