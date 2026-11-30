@@ -407,6 +407,34 @@ export const api = {
     return { success: true, data: data || [] };
   },
 
+  updateSupplierPayment: async (payload: {
+    payment_id: string;
+    amount_usd: number;
+    amount_lbp: number;
+    payment_method: string;
+    notes?: string;
+    exchange_rate?: number;
+    updated_by?: string;
+  }) => {
+    const rid = getRestaurantId();
+    const { data, error } = await supabase.rpc('update_pos_supplier_payment', {
+      p_payload: { ...payload, restaurant_id: rid }
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  },
+
+  deleteSupplierPayment: async (paymentId: string, deletedBy?: string) => {
+    const rid = getRestaurantId();
+    const { data, error } = await supabase.rpc('delete_pos_supplier_payment', {
+      p_payment_id: paymentId,
+      p_restaurant_id: rid,
+      p_deleted_by: deletedBy || 'POS Cashier'
+    });
+    if (error) return { success: false, error: error.message };
+    return data || { success: true };
+  },
+
   getSupplierInvoices: async (params?: { supplier_id?: string; branch_id?: string; status?: string }) => {
     const rid = getRestaurantId();
     let query = supabase

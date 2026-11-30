@@ -144,6 +144,13 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   const [payAllocations, setPayAllocations] = useState<{ [invoiceId: string]: number }>({});
   const [todaysSupplierPayments, setTodaysSupplierPayments] = useState<any[]>([]);
   const [loadingSupplierPayments, setLoadingSupplierPayments] = useState(false);
+  const [editingSupplierPaymentId, setEditingSupplierPaymentId] = useState<string | null>(null);
+  const [editPayUsd, setEditPayUsd] = useState<string>('');
+  const [editPayLbp, setEditPayLbp] = useState<string>('');
+  const [editPayMethod, setEditPayMethod] = useState<string>('CASH_USD');
+  const [editPayNotes, setEditPayNotes] = useState<string>('');
+  const [savingSupplierPaymentEdit, setSavingSupplierPaymentEdit] = useState(false);
+  const [deletingSupplierPaymentId, setDeletingSupplierPaymentId] = useState<string | null>(null);
 
   // --------------------------------------------------------------------------
   // TAB 3: DIRECT PURCHASE STATE (PHASE 6)
@@ -1073,6 +1080,82 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
     }
   };
 
+  const handleStartEditSupplierPayment = (p: any) => {
+    setEditingSupplierPaymentId(p.id);
+    setEditPayUsd(String(Number(p.amount_usd) || 0));
+    setEditPayLbp(String(Math.round(Number(p.amount_lbp) || 0)));
+    const pm = String(p.payment_method || 'CASH').toUpperCase();
+    if (pm.includes('BANK')) setEditPayMethod('BANK_TRANSFER');
+    else if (pm.includes('CHEQUE') || pm.includes('CHECK')) setEditPayMethod('CHEQUE');
+    else if (pm.includes('CARD')) setEditPayMethod('CREDIT_CARD');
+    else setEditPayMethod((Number(p.amount_lbp) || 0) > 0 && (Number(p.amount_usd) || 0) === 0 ? 'CASH_LBP' : 'CASH_USD');
+    setEditPayNotes(p.notes || '');
+    setErrorMsg(null);
+  };
+
+  const handleSaveEditSupplierPayment = async () => {
+    if (!editingSupplierPaymentId) return;
+    const usd = parseFloat(editPayUsd) || 0;
+    const lbp = parseFloat(editPayLbp) || 0;
+    if (usd <= 0 && lbp <= 0) {
+      setErrorMsg('Please enter a positive amount in USD or LBP.');
+      return;
+    }
+    setSavingSupplierPaymentEdit(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.updateSupplierPayment({
+        payment_id: editingSupplierPaymentId,
+        amount_usd: usd,
+        amount_lbp: lbp,
+        payment_method: editPayMethod,
+        notes: editPayNotes,
+        exchange_rate: payExchangeRate || systemExchangeRate || 90000,
+        updated_by: cashierName
+      });
+      if (res && res.success) {
+        setSuccessMsg('Supplier payment updated successfully.');
+        setEditingSupplierPaymentId(null);
+        await loadTodaysSupplierPayments();
+        await loadExpensesList();
+        if (paySupplierId) handleSupplierChangeForPayment(paySupplierId);
+        setTimeout(() => setSuccessMsg(null), 4000);
+      } else {
+        setErrorMsg(res?.error || 'Failed to update supplier payment.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error updating supplier payment.');
+    } finally {
+      setSavingSupplierPaymentEdit(false);
+    }
+  };
+
+  const handleDeleteSupplierPayment = async (p: any) => {
+    const confirmed = window.confirm(
+      `Delete supplier payment to "${p.supplier?.name || 'Supplier'}" ($${(Number(p.amount_usd) || 0).toFixed(2)} / ${Math.round(Number(p.amount_lbp) || 0).toLocaleString()} L.L.)?\n\nThis will reverse the cash drawer deduction and any linked invoice allocations.`
+    );
+    if (!confirmed) return;
+    setDeletingSupplierPaymentId(p.id);
+    setErrorMsg(null);
+    try {
+      const res = await api.deleteSupplierPayment(p.id, cashierName);
+      if (res && res.success) {
+        setSuccessMsg('Supplier payment deleted and balances reversed.');
+        if (editingSupplierPaymentId === p.id) setEditingSupplierPaymentId(null);
+        await loadTodaysSupplierPayments();
+        await loadExpensesList();
+        if (paySupplierId) handleSupplierChangeForPayment(paySupplierId);
+        setTimeout(() => setSuccessMsg(null), 4000);
+      } else {
+        setErrorMsg(res?.error || 'Failed to delete supplier payment.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error deleting supplier payment.');
+    } finally {
+      setDeletingSupplierPaymentId(null);
+    }
+  };
+
   // --------------------------------------------------------------------------
   // TAB 3 (DIRECT PURCHASE) HANDLERS
   // --------------------------------------------------------------------------
@@ -1800,19 +1883,6 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('direct')}
-            className={`py-3 px-4 text-xs font-black border-b-2 flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
-              activeTab === 'direct'
-                ? 'border-[#1e5c4f] text-[#1e5c4f] bg-emerald-50/80'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <ShoppingCart size={15} />
-            <span>5. Direct Purchase</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveTab('expense')}
             className={`py-3 px-4 text-xs font-black border-b-2 flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
               activeTab === 'expense'
@@ -1821,7 +1891,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
             }`}
           >
             <DollarSign size={15} />
-            <span>6. Expenses</span>
+            <span>5. Expenses</span>
           </button>
         </div>
 
@@ -3021,47 +3091,144 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                     {todaysSupplierPayments.map((p: any) => {
                       const amtUsd = Number(p.amount_usd) || 0;
                       const amtLbp = Number(p.amount_lbp) || 0;
+                      const isEditing = editingSupplierPaymentId === p.id;
                       return (
                         <div
                           key={p.id}
-                          className="p-3 bg-white border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs"
+                          className="p-3 bg-white border border-slate-200 rounded-xl space-y-2.5 shadow-2xs"
                         >
-                          <div className="space-y-0.5 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-black text-xs text-slate-900">
-                                {p.supplier?.name || 'Supplier'}
-                              </span>
-                              <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200 uppercase">
-                                {p.payment_method || 'CASH'}
-                              </span>
-                              {p.created_at && (
-                                <span className="text-[10px] font-bold text-slate-400">
-                                  • {new Date(p.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-black text-xs text-slate-900">
+                                  {p.supplier?.name || 'Supplier'}
                                 </span>
-                              )}
-                              {p.created_by && (
-                                <span className="text-[10px] bg-slate-50 text-slate-600 px-1.5 py-0.5 rounded border border-slate-200">
-                                  By: {p.created_by}
+                                <span className="px-2 py-0.5 rounded-lg text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200 uppercase">
+                                  {p.payment_method || 'CASH'}
                                 </span>
+                                {p.created_at && (
+                                  <span className="text-[10px] font-bold text-slate-400">
+                                    • {new Date(p.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                )}
+                                {p.created_by && (
+                                  <span className="text-[10px] bg-slate-50 text-slate-600 px-1.5 py-0.5 rounded border border-slate-200">
+                                    By: {p.created_by}
+                                  </span>
+                                )}
+                              </div>
+                              {p.notes && !isEditing && (
+                                <p className="text-[11px] text-slate-500 truncate">{p.notes}</p>
                               )}
                             </div>
-                            {p.notes && (
-                              <p className="text-[11px] text-slate-500 truncate">{p.notes}</p>
-                            )}
+
+                            <div className="flex items-center gap-3 shrink-0 self-end sm:self-auto">
+                              <div className="text-right">
+                                {amtUsd > 0 && (
+                                  <span className="text-sm font-black font-mono text-emerald-800 block">
+                                    ${amtUsd.toFixed(2)}
+                                  </span>
+                                )}
+                                {amtLbp > 0 && (
+                                  <span className="text-xs font-black font-mono text-teal-700 block">
+                                    {Math.round(amtLbp).toLocaleString()} L.L.
+                                  </span>
+                                )}
+                              </div>
+
+                              {isShiftActive && !isEditing && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditSupplierPayment(p)}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold border border-slate-300 transition cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSupplierPayment(p)}
+                                    disabled={deletingSupplierPaymentId === p.id}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold border border-rose-200 transition cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                                  >
+                                    <Trash2 size={12} />
+                                    <span>{deletingSupplierPaymentId === p.id ? '...' : 'Delete'}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </div>
 
-                          <div className="text-right shrink-0">
-                            {amtUsd > 0 && (
-                              <span className="text-sm font-black font-mono text-emerald-800 block">
-                                ${amtUsd.toFixed(2)}
-                              </span>
-                            )}
-                            {amtLbp > 0 && (
-                              <span className="text-xs font-black font-mono text-teal-700 block">
-                                {Math.round(amtLbp).toLocaleString()} L.L.
-                              </span>
-                            )}
-                          </div>
+                          {isEditing && (
+                            <div className="pt-2.5 border-t border-slate-200 space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Method</label>
+                                  <select
+                                    value={editPayMethod}
+                                    onChange={(e) => setEditPayMethod(e.target.value)}
+                                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-900"
+                                  >
+                                    <option value="CASH_USD">Cash Drawer (USD)</option>
+                                    <option value="CASH_LBP">Cash Drawer (LBP)</option>
+                                    <option value="BANK_TRANSFER">Bank Transfer</option>
+                                    <option value="CHEQUE">Cheque</option>
+                                    <option value="CREDIT_CARD">Card</option>
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Paid USD ($)</label>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={editPayUsd}
+                                    onChange={(e) => setEditPayUsd(e.target.value)}
+                                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Paid LBP (L.L.)</label>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={editPayLbp}
+                                    onChange={(e) => setEditPayLbp(e.target.value)}
+                                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">Notes</label>
+                                  <input
+                                    type="text"
+                                    value={editPayNotes}
+                                    onChange={(e) => setEditPayNotes(e.target.value)}
+                                    placeholder="Optional notes"
+                                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-900"
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingSupplierPaymentId(null)}
+                                  disabled={savingSupplierPaymentEdit}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-300 cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleSaveEditSupplierPayment}
+                                  disabled={savingSupplierPaymentEdit}
+                                  className="px-3.5 py-1.5 rounded-lg bg-[#1e5c4f] hover:bg-[#16473D] text-white text-xs font-black cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                                >
+                                  {savingSupplierPaymentEdit ? <RefreshCw size={12} className="animate-spin" /> : <Check size={12} />}
+                                  <span>Save Changes</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
