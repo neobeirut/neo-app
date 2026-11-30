@@ -125,7 +125,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           setPaymentsList(res.payments);
           // Default tender amount to remaining balance
           const rem = res.summary.amountRemaining;
-          setTenderInput(rem > 0 ? rem.toFixed(2) : '0.00');
+          setTenderInput(rem > 0 ? rem.toFixed(2) : '');
           setLoading(false);
         }
       })
@@ -504,7 +504,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   inputMode="numeric"
                   step={isLbp ? '1000' : '0.01'}
                   value={tenderInput}
-                  onChange={e => setTenderInput(e.target.value)}
+                  onChange={e => {
+                    const raw = e.target.value;
+                    setTenderInput(/^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw);
+                  }}
                   disabled={submitting}
                   className="w-full sm:w-48 bg-white border border-slate-300 text-slate-900 text-lg font-black px-3 py-2 rounded-xl focus:border-[#1e5c4f] focus:outline-none text-right font-mono shadow-xs"
                   placeholder="0.00"

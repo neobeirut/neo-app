@@ -60,6 +60,10 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   systemExchangeRate,
   isShiftOpen
 }) => {
+  const sanitizeNumericInput = (raw: string): string => {
+    if (raw === '') return '';
+    return /^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw;
+  };
   const isShiftActive = typeof isShiftOpen === 'boolean' ? isShiftOpen : Boolean(activeShiftId);
   // Navigation: Cash In, Cash Out, and 4 core modules
   const [activeTab, setActiveTab] = useState<'cashin' | 'cashout' | 'invoice' | 'payment' | 'direct' | 'expense'>('cashin');
@@ -107,7 +111,8 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   const [invDate, setInvDate] = useState(new Date().toISOString().split('T')[0]);
   const [invDueDate, setInvDueDate] = useState('');
   const [invCurrency, setInvCurrency] = useState<'USD' | 'LBP'>('USD');
-  const [invExchangeRate, setInvExchangeRate] = useState<number>(systemExchangeRate || 90000);
+  const [invExchangeRate, setInvExchangeRate] = useState<string>(String(systemExchangeRate || 90000));
+  const invExchangeRateNum = Number(invExchangeRate) || 0;
   const [invConfirmReceived, setInvConfirmReceived] = useState<boolean>(true);
   const [invPayNow, setInvPayNow] = useState<boolean>(false);
   const [invPaymentMethod, setInvPaymentMethod] = useState<string>('CASH_USD');
@@ -117,10 +122,10 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
     item_id: string;
     item_name: string;
     po_item_id?: string;
-    quantity: number;
+    quantity: number | string;
     ordered_quantity?: number;
     unit: string;
-    unit_price: number;
+    unit_price: number | string;
     conversion_factor?: number;
     base_unit?: string;
     base_quantity?: number;
@@ -141,7 +146,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   const [payAmountLbp, setPayAmountLbp] = useState<string>('');
   const [payExchangeRate, setPayExchangeRate] = useState<number>(systemExchangeRate || 90000);
   const [payNotes, setPayNotes] = useState<string>('');
-  const [payAllocations, setPayAllocations] = useState<{ [invoiceId: string]: number }>({});
+  const [payAllocations, setPayAllocations] = useState<{ [invoiceId: string]: number | string }>({});
   const [todaysSupplierPayments, setTodaysSupplierPayments] = useState<any[]>([]);
   const [loadingSupplierPayments, setLoadingSupplierPayments] = useState(false);
   const [editingSupplierPaymentId, setEditingSupplierPaymentId] = useState<string | null>(null);
@@ -163,9 +168,9 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   const [dirItems, setDirItems] = useState<Array<{
     item_id: string;
     item_name: string;
-    quantity: number;
+    quantity: number | string;
     unit: string;
-    unit_price: number;
+    unit_price: number | string;
     total: number;
   }>>([]);
 
@@ -209,7 +214,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   // Initialize
   useEffect(() => {
     if (systemExchangeRate && systemExchangeRate > 0) {
-      setInvExchangeRate(systemExchangeRate);
+      setInvExchangeRate(String(systemExchangeRate));
       setPayExchangeRate(systemExchangeRate);
     }
   }, [systemExchangeRate]);
@@ -394,7 +399,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       if (splRes?.success && splRes?.data) setSupplierPriceLists(splRes.data);
       if (supItemsRes?.success && supItemsRes?.data) setSupplierItems(supItemsRes.data);
       if (rateRes?.success && rateRes?.rate && rateRes.rate > 0) {
-        setInvExchangeRate(rateRes.rate);
+        setInvExchangeRate(String(rateRes.rate));
         setPayExchangeRate(rateRes.rate);
       }
     } catch (e) {
@@ -906,7 +911,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
         due_date: invDueDate || null,
         purchase_order_id: invSelectedPoId || null,
         currency: invCurrency,
-        exchange_rate: invCurrency === 'LBP' ? invExchangeRate : 1.0,
+        exchange_rate: invCurrency === 'LBP' ? invExchangeRateNum : 1.0,
         tax_rate: 0,
         discount_amount: 0,
         notes: invNotes,
@@ -1038,10 +1043,10 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       const idempotencyKey = `PAY-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       // Build allocation array
       const allocationsArray = Object.entries(payAllocations)
-        .filter(([_, amt]) => amt > 0)
+        .filter(([_, amt]) => (Number(amt) || 0) > 0)
         .map(([invId, amt]) => ({
           invoice_id: invId,
-          allocated_usd: amt
+          allocated_usd: Number(amt) || 0
         }));
 
       const payload = {
@@ -1082,8 +1087,10 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
 
   const handleStartEditSupplierPayment = (p: any) => {
     setEditingSupplierPaymentId(p.id);
-    setEditPayUsd(String(Number(p.amount_usd) || 0));
-    setEditPayLbp(String(Math.round(Number(p.amount_lbp) || 0)));
+    const u = Number(p.amount_usd) || 0;
+    const l = Math.round(Number(p.amount_lbp) || 0);
+    setEditPayUsd(u > 0 ? String(u) : '');
+    setEditPayLbp(l > 0 ? String(l) : '');
     const pm = String(p.payment_method || 'CASH').toUpperCase();
     if (pm.includes('BANK')) setEditPayMethod('BANK_TRANSFER');
     else if (pm.includes('CHEQUE') || pm.includes('CHECK')) setEditPayMethod('CHEQUE');
@@ -1271,7 +1278,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
         invoice_date: date,
         purchase_order_id: null,
         currency: dirPaymentMethod === 'CASH_LBP' ? 'LBP' : 'USD',
-        exchange_rate: invExchangeRate || 90000,
+        exchange_rate: invExchangeRateNum || 90000,
         notes: `Direct Purchase: ${dirSupplierName.trim()}${dirNotes ? ` - ${dirNotes}` : ''}`,
         user_id: cashierName,
         user_name: cashierName,
@@ -1483,7 +1490,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
               const currency = inv.invoice_currency || 'USD';
               const totalAmountNum = Number(inv.total_amount) || 0;
               const rawRate = Number(inv.exchange_rate);
-              const rate = (rawRate && rawRate > 1) ? rawRate : (invExchangeRate > 1 ? invExchangeRate : 90000);
+              const rate = (rawRate && rawRate > 1) ? rawRate : (invExchangeRateNum > 1 ? invExchangeRateNum : 90000);
 
               return (
                 <div
@@ -2028,7 +2035,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         min="0"
                         disabled={!cashInPinVerified}
                         value={cashInUsd}
-                        onChange={(e) => setCashInUsd(e.target.value)}
+                        onChange={(e) => setCashInUsd(sanitizeNumericInput(e.target.value))}
                         placeholder="0.00"
                         className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
                       />
@@ -2045,7 +2052,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         min="0"
                         disabled={!cashInPinVerified}
                         value={cashInLbp}
-                        onChange={(e) => setCashInLbp(e.target.value)}
+                        onChange={(e) => setCashInLbp(sanitizeNumericInput(e.target.value))}
                         placeholder="0"
                         className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
                       />
@@ -2282,7 +2289,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         min="0"
                         disabled={!cashOutPinVerified}
                         value={cashOutUsd}
-                        onChange={(e) => setCashOutUsd(e.target.value)}
+                        onChange={(e) => setCashOutUsd(sanitizeNumericInput(e.target.value))}
                         placeholder="0.00"
                         className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
                       />
@@ -2299,7 +2306,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         min="0"
                         disabled={!cashOutPinVerified}
                         value={cashOutLbp}
-                        onChange={(e) => setCashOutLbp(e.target.value)}
+                        onChange={(e) => setCashOutLbp(sanitizeNumericInput(e.target.value))}
                         placeholder="0"
                         className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:bg-slate-100 disabled:text-slate-400 shadow-2xs"
                       />
@@ -2526,14 +2533,14 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         min="1000"
                         step="500"
                         value={invExchangeRate}
-                        onChange={(e) => setInvExchangeRate(Number(e.target.value) || 0)}
+                        onChange={(e) => setInvExchangeRate(sanitizeNumericInput(e.target.value))}
                         placeholder="90000"
                         className="w-32 bg-white border border-amber-300 rounded-lg px-2.5 py-1 text-slate-900 font-mono font-bold text-xs outline-none"
                       />
                       <span className="font-semibold text-slate-600">L.L. / $1</span>
                     </div>
                     <span className="text-[11px] text-amber-700">
-                      Standard cost & balances will convert at {invExchangeRate.toLocaleString()} L.L. per USD
+                      Standard cost & balances will convert at {invExchangeRateNum.toLocaleString()} L.L. per USD
                     </span>
                   </div>
                 )}
@@ -2687,7 +2694,8 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                                 min="0.01"
                                 step="any"
                                 value={it.quantity}
-                                onChange={(e) => handleUpdateInvoiceItem(idx, 'quantity', Number(e.target.value) || 0)}
+                                onChange={(e) => handleUpdateInvoiceItem(idx, 'quantity', sanitizeNumericInput(e.target.value))}
+                                placeholder="0"
                                 className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
                               />
                             </td>
@@ -2741,7 +2749,8 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                                 min="0"
                                 step="0.01"
                                 value={it.unit_price}
-                                onChange={(e) => handleUpdateInvoiceItem(idx, 'unit_price', Number(e.target.value) || 0)}
+                                onChange={(e) => handleUpdateInvoiceItem(idx, 'unit_price', sanitizeNumericInput(e.target.value))}
+                                placeholder="0.00"
                                 className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
                               />
                             </td>
@@ -2961,10 +2970,10 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                                     min="0"
                                     max={rem}
                                     step="0.01"
-                                    value={payAllocations[inv.id] || ''}
+                                    value={payAllocations[inv.id] ?? ''}
                                     placeholder="0.00"
                                     onChange={(e) => {
-                                      const val = parseFloat(e.target.value) || 0;
+                                      const val = sanitizeNumericInput(e.target.value);
                                       setPayAllocations(prev => ({ ...prev, [inv.id]: val }));
                                     }}
                                     className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs text-right"
@@ -3009,7 +3018,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                       step="0.01"
                       min="0"
                       value={payAmountUsd}
-                      onChange={(e) => setPayAmountUsd(e.target.value)}
+                      onChange={(e) => setPayAmountUsd(sanitizeNumericInput(e.target.value))}
                       placeholder="0.00"
                       className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
                     />
@@ -3021,7 +3030,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                       type="number"
                       min="0"
                       value={payAmountLbp}
-                      onChange={(e) => setPayAmountLbp(e.target.value)}
+                      onChange={(e) => setPayAmountLbp(sanitizeNumericInput(e.target.value))}
                       placeholder="0"
                       className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
                     />
@@ -3183,7 +3192,8 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                                     step="0.01"
                                     min="0"
                                     value={editPayUsd}
-                                    onChange={(e) => setEditPayUsd(e.target.value)}
+                                    onChange={(e) => setEditPayUsd(sanitizeNumericInput(e.target.value))}
+                                    placeholder="0.00"
                                     className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900"
                                   />
                                 </div>
@@ -3193,7 +3203,8 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                                     type="number"
                                     min="0"
                                     value={editPayLbp}
-                                    onChange={(e) => setEditPayLbp(e.target.value)}
+                                    onChange={(e) => setEditPayLbp(sanitizeNumericInput(e.target.value))}
+                                    placeholder="0"
                                     className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-900"
                                   />
                                 </div>
@@ -3428,7 +3439,8 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                                 min="0.01"
                                 step="any"
                                 value={it.quantity}
-                                onChange={(e) => handleUpdateDirectItem(idx, 'quantity', Number(e.target.value) || 0)}
+                                onChange={(e) => handleUpdateDirectItem(idx, 'quantity', sanitizeNumericInput(e.target.value))}
+                                placeholder="0"
                                 className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
                               />
                             </td>
@@ -3439,7 +3451,8 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                                 min="0"
                                 step="0.01"
                                 value={it.unit_price}
-                                onChange={(e) => handleUpdateDirectItem(idx, 'unit_price', Number(e.target.value) || 0)}
+                                onChange={(e) => handleUpdateDirectItem(idx, 'unit_price', sanitizeNumericInput(e.target.value))}
+                                placeholder="0.00"
                                 className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
                               />
                             </td>
@@ -3531,7 +3544,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                       step="0.01"
                       min="0"
                       value={expAmountUsd}
-                      onChange={(e) => setExpAmountUsd(e.target.value)}
+                      onChange={(e) => setExpAmountUsd(sanitizeNumericInput(e.target.value))}
                       placeholder="0.00"
                       className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
                     />
@@ -3543,7 +3556,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                       type="number"
                       min="0"
                       value={expAmountLbp}
-                      onChange={(e) => setExpAmountLbp(e.target.value)}
+                      onChange={(e) => setExpAmountLbp(sanitizeNumericInput(e.target.value))}
                       placeholder="0"
                       className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
                     />

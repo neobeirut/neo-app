@@ -101,8 +101,10 @@ export default function PaymentDetailsScreen({ user }: { user: any }) {
       setFormBranch(payment.branch);
       setFormShift(payment.shift || 'AM');
       setFormSupplier(payment.supplier || '');
-      setFormAmountUsd(String(payment.amount_usd || 0));
-      setFormAmountLbp(String(payment.amount_lbp || 0));
+      const u = Number(payment.amount_usd) || 0;
+      const l = Number(payment.amount_lbp) || 0;
+      setFormAmountUsd(u > 0 ? String(u) : '');
+      setFormAmountLbp(l > 0 ? String(l) : '');
       setFormType(payment.type || 'Supplier');
       setFormStatus(payment.status || 'Paid');
       setFormHasInvoice(!!payment.has_invoice);
@@ -898,12 +900,12 @@ export default function PaymentDetailsScreen({ user }: { user: any }) {
                 {/* Amount USD */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Amount (USD)</label>
-                  <input type="number" step="any" placeholder="0" value={formAmountUsd} onChange={e => setFormAmountUsd(e.target.value)} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '14px', outline: 'none' }} />
+                  <input type="number" step="any" placeholder="0" value={formAmountUsd} onChange={e => { const raw = e.target.value; setFormAmountUsd(/^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw); }} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '14px', outline: 'none' }} />
                 </div>
                 {/* Amount LBP */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Amount (LBP)</label>
-                  <input type="number" step="any" placeholder="0" value={formAmountLbp} onChange={e => setFormAmountLbp(e.target.value)} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '14px', outline: 'none' }} />
+                  <input type="number" step="any" placeholder="0" value={formAmountLbp} onChange={e => { const raw = e.target.value; setFormAmountLbp(/^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw); }} style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '14px', outline: 'none' }} />
                 </div>
               </div>
 

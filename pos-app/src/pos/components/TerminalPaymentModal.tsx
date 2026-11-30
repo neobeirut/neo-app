@@ -113,9 +113,13 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   onOpenShift
 }) => {
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodKey>("cash_usd");
-  const [tenderInput, setTenderInput] = useState<string>("0");
-  const [returnedUsdInput, setReturnedUsdInput] = useState('0');
+  const [tenderInput, setTenderInput] = useState<string>("");
+  const [returnedUsdInput, setReturnedUsdInput] = useState<string>("");
   const [cashInputTarget, setCashInputTarget] = useState<'tender' | 'returned'>('tender');
+  const sanitizeNumericInput = (raw: string): string => {
+    if (raw === '') return '';
+    return /^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw;
+  };
   const [creditClientName, setCreditClientName] = useState<string>("");
   const [creditClientPhone, setCreditClientPhone] = useState<string>("");
   const [isAdvancePayment, setIsAdvancePayment] = useState<boolean>(false);
@@ -170,9 +174,9 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
     setSchedTime(scheduledOrderTime || "");
     setSchedNote(scheduledOrderNote || "");
 
-    setReturnedUsdInput('0');
+    setReturnedUsdInput('');
     setCashInputTarget('tender');
-    setTenderInput(selectedMethod === 'cash_usd' || selectedMethod === 'cash_lbp' ? '0' : totalUsd.toFixed(2));
+    setTenderInput(selectedMethod === 'cash_usd' || selectedMethod === 'cash_lbp' ? '' : totalUsd.toFixed(2));
   }, [isOpen, selectedMethod, totalUsd, totalLbp, customerName, customerPhone, tableCode, scheduledOrderDate, scheduledOrderTime, scheduledOrderNote]);
 
   // Client search handler (supports Name and Phone modes with Lebanese phone normalization)
@@ -384,9 +388,10 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   const handleNumpadPress = (val: string) => {
     const setter = cashInputTarget === 'returned' ? setReturnedUsdInput : setTenderInput;
     setter(prev => {
-      if (val === 'CLEAR') return '0';
-      if (val === 'BACKSPACE') return prev.slice(0, -1) || '0';
+      if (val === 'CLEAR') return '';
+      if (val === 'BACKSPACE') return prev.slice(0, -1);
       if (val === '.' && prev.includes('.')) return prev;
+      if (val === '.' && prev === '') return '0.';
       return prev === '0' && val !== '.' ? val : prev + val;
     });
   };
@@ -605,7 +610,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                   type="number"
                   inputMode="numeric"
                   value={customDiscountVal}
-                  onChange={(e) => setCustomDiscountVal(e.target.value)}
+                  onChange={(e) => setCustomDiscountVal(sanitizeNumericInput(e.target.value))}
                   placeholder="e.g. 10"
                   className="w-24 px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:border-[#1e5c4f]"
                 />
@@ -745,7 +750,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                         min="0"
                         onFocus={e => { setCashInputTarget('tender'); e.target.select(); }}
                         value={tenderInput}
-                        onChange={(e) => setTenderInput(e.target.value)}
+                        onChange={(e) => setTenderInput(sanitizeNumericInput(e.target.value))}
                         placeholder="0"
                         disabled={isSubmitting}
                         className="w-full bg-slate-50 border border-slate-300 text-slate-900 text-2xl font-mono font-black shadow-inner pl-12 pr-3 py-2.5 rounded-xl text-right focus:border-pos-primary focus:outline-none"
@@ -759,7 +764,8 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                   <div>
                     <label htmlFor="cash-returned-usd" className="text-xs font-black text-slate-700 block mb-1.5">Cash Returned (USD $)</label>
                     <input id="cash-returned-usd" type="number" inputMode="decimal" min="0" step="0.01"
-                      value={returnedUsdInput} onChange={e => setReturnedUsdInput(e.target.value)}
+                      value={returnedUsdInput} onChange={e => setReturnedUsdInput(sanitizeNumericInput(e.target.value))}
+                      placeholder="0.00"
                       onFocus={e => { setCashInputTarget('returned'); e.target.select(); }} disabled={isSubmitting}
                       aria-invalid={!splitChange.valid} aria-describedby="cash-returned-result"
                       className="w-full bg-slate-50 border border-slate-300 text-slate-900 text-2xl font-mono font-black shadow-inner px-3 py-2.5 rounded-xl text-right focus:border-pos-primary focus:outline-none" />
@@ -768,7 +774,10 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                         : <span>Also return <strong>{splitChange.remainingLbp.toLocaleString()} LBP</strong></span>}
                     </div>
                     <p className="mt-1 text-[11px] text-slate-500">Enter the dollars you give back. The rest is calculated in LBP at {rate.toLocaleString()} LBP / $1.</p>
-                    <button type="button" disabled={isSubmitting} onClick={() => setReturnedUsdInput(String(Math.floor((selectedMethod === 'cash_lbp' ? changeDueUsdFromLbp : changeDueUsd) * 100 + 0.000001) / 100))}
+                    <button type="button" disabled={isSubmitting} onClick={() => {
+                      const amt = Math.floor((selectedMethod === 'cash_lbp' ? changeDueUsdFromLbp : changeDueUsd) * 100 + 0.000001) / 100;
+                      setReturnedUsdInput(amt > 0 ? String(amt) : '');
+                    }}
                       className="mt-2 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-bold text-slate-700 shadow-xs cursor-pointer">Return change in USD</button>
                   </div>
 
@@ -782,7 +791,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                         <button
                           key={idx}
                           type="button"
-                          onClick={() => { setCashInputTarget('tender'); setReturnedUsdInput('0'); setTenderInput(String(preset)); }}
+                          onClick={() => { setCashInputTarget('tender'); setReturnedUsdInput(''); setTenderInput(String(preset)); }}
                           className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-xs font-black text-slate-800 shadow-xs transition active:scale-95 cursor-pointer"
                         >
                           {idx === 0 ? "Exact " : ""}

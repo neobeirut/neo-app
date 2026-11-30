@@ -71,13 +71,18 @@ export const DriverHandoverModal: React.FC<DriverHandoverModalProps> = ({
   // Initialize tender when modal opens
   useEffect(() => {
     if (isOpen && order) {
-      setTenderedUsd(foodDue > 0 ? foodDue.toFixed(2) : '0');
-      setTenderedLbp('0');
+      setTenderedUsd(foodDue > 0 ? foodDue.toFixed(2) : '');
+      setTenderedLbp('');
       setDriverName(order.driver_name || order.driverName || 'Delivery Driver');
       setDriverPhone(order.driver_phone || order.driverPhone || '');
       setErrorMessage(null);
     }
   }, [isOpen, order, foodDue]);
+
+  const sanitizeNumericInput = (raw: string): string => {
+    if (raw === '') return '';
+    return /^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw;
+  };
 
   const numUsd = parseFloat(tenderedUsd) || 0;
   const numLbp = parseFloat(tenderedLbp) || 0;
@@ -387,7 +392,7 @@ export const DriverHandoverModal: React.FC<DriverHandoverModalProps> = ({
                     step="0.01"
                     min="0"
                     value={tenderedUsd}
-                    onChange={(e) => setTenderedUsd(e.target.value)}
+                    onChange={(e) => setTenderedUsd(sanitizeNumericInput(e.target.value))}
                     className="w-full pl-7 pr-3 py-1.5 border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-emerald-500"
                     placeholder="0.00"
                   />
@@ -403,7 +408,7 @@ export const DriverHandoverModal: React.FC<DriverHandoverModalProps> = ({
                     step="500"
                     min="0"
                     value={tenderedLbp}
-                    onChange={(e) => setTenderedLbp(e.target.value)}
+                    onChange={(e) => setTenderedLbp(sanitizeNumericInput(e.target.value))}
                     className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-900 focus:outline-none focus:border-emerald-500"
                     placeholder="0"
                   />

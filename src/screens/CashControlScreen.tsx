@@ -35,29 +35,34 @@ export default function CashControlScreen({ user, permissions }: { user: any; pe
   const [exceptions, setExceptions] = useState<SettlementExceptionItem[]>([]);
   const [safeBalance, setSafeBalance] = useState<{ balance_usd: number; balance_lbp: number }>({ balance_usd: 0, balance_lbp: 0 });
 
+  const sanitizeNumericInput = (raw: string): string => {
+    if (raw === '') return '';
+    return /^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw;
+  };
+
   // Modals
   const [showBlindCountModal, setShowBlindCountModal] = useState<boolean>(false);
   const [selectedShiftForCount, setSelectedShiftForCount] = useState<CashShiftItem | null>(null);
-  const [countUsd, setCountUsd] = useState<string>('0');
-  const [countLbp, setCountLbp] = useState<string>('0');
+  const [countUsd, setCountUsd] = useState<string>('');
+  const [countLbp, setCountLbp] = useState<string>('');
   const [countNotes, setCountNotes] = useState<string>('');
 
   const [showTransferModal, setShowTransferModal] = useState<boolean>(false);
   const [transferType, setTransferType] = useState<'DRAWER_TO_SAFE' | 'SAFE_TO_BANK'>('DRAWER_TO_SAFE');
-  const [transferAmount, setTransferAmount] = useState<string>('0');
+  const [transferAmount, setTransferAmount] = useState<string>('');
   const [transferCurrency, setTransferCurrency] = useState<string>('USD');
   const [transferRef, setTransferRef] = useState<string>('');
   const [transferShiftId, setTransferShiftId] = useState<string>('');
 
   const [showBankConfirmModal, setShowBankConfirmModal] = useState<boolean>(false);
-  const [bankConfirmAmount, setBankConfirmAmount] = useState<string>('0');
+  const [bankConfirmAmount, setBankConfirmAmount] = useState<string>('');
   const [bankConfirmCurrency, setBankConfirmCurrency] = useState<string>('USD');
   const [bankReference, setBankReference] = useState<string>('');
   const [depositType, setDepositType] = useState<'PHYSICAL_CASH' | 'ELECTRONIC_SETTLEMENT'>('PHYSICAL_CASH');
 
   const [showPettyCashModal, setShowPettyCashModal] = useState<boolean>(false);
   const [pettyCashShiftId, setPettyCashShiftId] = useState<string>('');
-  const [pettyCashAmount, setPettyCashAmount] = useState<string>('0');
+  const [pettyCashAmount, setPettyCashAmount] = useState<string>('');
   const [pettyCashCurrency, setPettyCashCurrency] = useState<string>('USD');
   const [pettyCashReason, setPettyCashReason] = useState<string>('');
 
@@ -207,7 +212,7 @@ export default function CashControlScreen({ user, permissions }: { user: any; pe
         reference: transferRef || `TRANS-${Date.now()}`
       });
       setShowTransferModal(false);
-      setTransferAmount('0');
+      setTransferAmount('');
       setTransferRef('');
       await loadData();
     } catch (err) {
@@ -231,7 +236,7 @@ export default function CashControlScreen({ user, permissions }: { user: any; pe
         bankReference
       });
       setShowBankConfirmModal(false);
-      setBankConfirmAmount('0');
+      setBankConfirmAmount('');
       setBankReference('');
       await loadData();
     } catch (err) {
@@ -256,7 +261,7 @@ export default function CashControlScreen({ user, permissions }: { user: any; pe
         expenseCategory: 'CONTROLLABLE_VARIABLE'
       });
       setShowPettyCashModal(false);
-      setPettyCashAmount('0');
+      setPettyCashAmount('');
       setPettyCashReason('');
       await loadData();
     } catch (err) {
@@ -980,8 +985,9 @@ export default function CashControlScreen({ user, permissions }: { user: any; pe
                 <input 
                   type="number" 
                   step="0.01" 
+                  placeholder="0.00"
                   value={countUsd} 
-                  onChange={e => setCountUsd(e.target.value)} 
+                  onChange={e => setCountUsd(sanitizeNumericInput(e.target.value))} 
                   className="w-full px-3 py-2 border rounded-lg text-sm bg-transparent font-mono"
                   required
                 />
@@ -991,8 +997,9 @@ export default function CashControlScreen({ user, permissions }: { user: any; pe
                 <input 
                   type="number" 
                   step="1000" 
+                  placeholder="0"
                   value={countLbp} 
-                  onChange={e => setCountLbp(e.target.value)} 
+                  onChange={e => setCountLbp(sanitizeNumericInput(e.target.value))} 
                   className="w-full px-3 py-2 border rounded-lg text-sm bg-transparent font-mono"
                   required
                 />
@@ -1082,8 +1089,9 @@ export default function CashControlScreen({ user, permissions }: { user: any; pe
                   <input 
                     type="number" 
                     step="0.01" 
+                    placeholder="0.00"
                     value={transferAmount} 
-                    onChange={e => setTransferAmount(e.target.value)} 
+                    onChange={e => setTransferAmount(sanitizeNumericInput(e.target.value))} 
                     className="w-full px-3 py-2 border rounded-lg text-sm bg-transparent font-mono"
                     required
                   />
@@ -1159,8 +1167,9 @@ export default function CashControlScreen({ user, permissions }: { user: any; pe
                   <input 
                     type="number" 
                     step="0.01" 
+                    placeholder="0.00"
                     value={bankConfirmAmount} 
-                    onChange={e => setBankConfirmAmount(e.target.value)} 
+                    onChange={e => setBankConfirmAmount(sanitizeNumericInput(e.target.value))} 
                     className="w-full px-3 py-2 border rounded-lg text-sm bg-transparent font-mono"
                     required
                   />
@@ -1240,8 +1249,9 @@ export default function CashControlScreen({ user, permissions }: { user: any; pe
                   <input 
                     type="number" 
                     step="0.01" 
+                    placeholder="0.00"
                     value={pettyCashAmount} 
-                    onChange={e => setPettyCashAmount(e.target.value)} 
+                    onChange={e => setPettyCashAmount(sanitizeNumericInput(e.target.value))} 
                     className="w-full px-3 py-2 border rounded-lg text-sm bg-transparent font-mono"
                     required
                   />

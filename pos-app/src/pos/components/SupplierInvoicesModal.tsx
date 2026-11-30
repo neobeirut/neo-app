@@ -905,8 +905,12 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                         <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1">Exchange Rate (LBP/USD) *</label>
                         <input
                           type="number"
-                          value={exchangeRate}
-                          onChange={(e) => setExchangeRate(Number(e.target.value) || systemExchangeRate || 90000)}
+                          value={exchangeRate > 0 ? exchangeRate : ''}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const clean = /^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw;
+                            setExchangeRate(clean === '' ? 0 : (Number(clean) || 0));
+                          }}
                           placeholder={String(systemExchangeRate || 90000)}
                           className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs font-bold outline-none"
                         />
@@ -1021,8 +1025,12 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                                   <input
                                     type="number"
                                     step="any"
-                                    value={item.conversion_factor || 1}
-                                    onChange={(e) => handleUpdateItem(idx, 'conversion_factor', e.target.value)}
+                                    value={item.conversion_factor ?? ''}
+                                    placeholder="1"
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      handleUpdateItem(idx, 'conversion_factor', /^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw);
+                                    }}
                                     className="w-12 text-center bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-xs text-slate-300"
                                     title="Conversion factor to base unit"
                                   />

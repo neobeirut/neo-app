@@ -225,7 +225,10 @@ export const RefundModal: React.FC<RefundModalProps> = ({
                   step="0.01"
                   max={maxRefundableAmount}
                   value={amountInput}
-                  onChange={e => setAmountInput(e.target.value)}
+                  onChange={e => {
+                    const raw = e.target.value;
+                    setAmountInput(/^0+\d/.test(raw) ? raw.replace(/^0+(?=\d)/, '') : raw);
+                  }}
                   className="w-full bg-white border border-slate-300 text-slate-900 font-black px-8 py-2.5 rounded-xl focus:border-purple-600 focus:outline-none shadow-xs"
                   placeholder="0.00"
                 />
