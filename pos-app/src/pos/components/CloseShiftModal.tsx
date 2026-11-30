@@ -257,7 +257,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       const shiftStartTime = period.startTime;
       const branchIds = Array.from(new Set([shift?.branch_id || branchId, externalBranchId].filter(Boolean).map(String)));
       const restaurantId = shift?.restaurant_id || getGlobalRestaurantId();
-      const shiftOrders = preloadedOrders || await loadShiftPaymentOrders({ restaurantId, branchIds, terminalIds: aliases, startTime: shiftStartTime, endTime: period.endTime });
+      const shiftOrders = preloadedOrders || await loadShiftPaymentOrders({ restaurantId, branchIds, terminalIds: aliases, conceptId: shift?.concept_id, startTime: shiftStartTime, endTime: period.endTime });
       const ordersMap = new Map<number, any>();
       shiftOrders.forEach((o: any) => ordersMap.set(o.id, o));
 
@@ -458,7 +458,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       const aliases = await getDrawerTerminalAliases(shift.branch_id || branchId, shift.terminal_id || terminalId);
       const period = await loadShiftReportingPeriod(shift, aliases);
       const report = await calculateShiftReconciliation({ locationKey, shiftId: shift.id, branchId: shift.branch_id || branchId, externalBranchId,
-        restaurantId: shift.restaurant_id, terminalIds: aliases, startTime: period.startTime, endTime: period.endTime, endExclusive: true,
+        restaurantId: shift.restaurant_id, conceptId: shift.concept_id, terminalIds: aliases, startTime: period.startTime, endTime: period.endTime, endExclusive: true,
         openingUsd: Number(shift.opening_usd || 0), openingLbp: Number(shift.opening_lbp || 0) });
       if (!report.success || !report.summary) throw new Error(report.error || 'Could not refresh shift totals.');
       setReconData(report.summary);
@@ -518,6 +518,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
           branchId: shift.branch_id || branchId,
           externalBranchId,
           restaurantId: shift.restaurant_id || getGlobalRestaurantId(),
+          conceptId: shift.concept_id,
           terminalIds: aliases,
           openingUsd: Number(shift.opening_usd || 0),
           openingLbp: Number(shift.opening_lbp || 0)

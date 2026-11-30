@@ -22,16 +22,34 @@ export function shiftReportingPeriod(shift: any, now = new Date(), nextOpenedAt?
   const endings = [now.getTime(), Date.parse(shift.closed_at || ''), Date.parse(nextOpenedAt || '')].filter(value => Number.isFinite(value) && value >= start);
   return { day, startTime: new Date(start).toISOString(), endTime: new Date(Math.min(...endings)).toISOString() };
 }
+const DEFAULT_RESTAURANT_CONCEPT_ID = '00000000-0000-0000-0000-000000000001';
+
 export async function loadShiftReportingPeriod(shift: any, terminalIds: string[] = []) {
   const period = shiftReportingPeriod(shift);
   const restaurantId = shift.restaurant_id || getGlobalRestaurantId();
   if (!restaurantId || (!shift.branch_id && !shift.branch)) throw new Error('Cannot resolve the saved shift branch.');
-  let query = supabase.from('shift_cash').select('created_at').eq('restaurant_id', restaurantId)
-    .gt('created_at', period.startTime).lte('created_at', new Date().toISOString()).neq('id', shift.id);
-  query = shift.branch_id ? query.eq('branch_id', shift.branch_id) : query.eq('branch', shift.branch);
-  const terminals = terminalIds.length ? terminalIds : (shift.terminal_id ? [shift.terminal_id] : []);
-  if (terminals.length) query = query.in('terminal_id', terminals);
-  const { data, error } = await query.order('created_at').limit(1);
+  const buildQuery = (withConceptFilter: boolean) => {
+    let query = supabase.from('shift_cash').select('created_at').eq('restaurant_id', restaurantId)
+      .gt('created_at', period.startTime).lte('created_at', new Date().toISOString()).neq('id', shift.id);
+    query = shift.branch_id ? query.eq('branch_id', shift.branch_id) : query.eq('branch', shift.branch);
+    const terminals = terminalIds.length ? terminalIds : (shift.terminal_id ? [shift.terminal_id] : []);
+    if (terminals.length) query = query.in('terminal_id', terminals);
+    if (withConceptFilter) {
+      const isDeliveryConcept = Boolean(shift.concept_id && shift.concept_id !== DEFAULT_RESTAURANT_CONCEPT_ID);
+      if (isDeliveryConcept) {
+        query = query.eq('concept_id', shift.concept_id);
+      } else if (typeof query.or === 'function') {
+        query = query.or(`concept_id.eq.${DEFAULT_RESTAURANT_CONCEPT_ID},concept_id.is.null`);
+      }
+    }
+    return query.order('created_at').limit(1);
+  };
+  let { data, error } = await buildQuery(true);
+  if (error && (String(error.message || '').includes('concept_id') || (error as any).code === '42703' || (error as any).code === 'PGRST204')) {
+    const retry = await buildQuery(false);
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) throw new Error(error.message);
   return shiftReportingPeriod(shift, new Date(), data?.[0]?.created_at);
 }

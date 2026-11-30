@@ -27,3 +27,12 @@ test('successor lookup crosses midnight and stays in the restaurant, branch and 
  assert(calls.some(c=>c[0]==='in'&&c[1]==='terminal_id'&&c[2].includes('drawer')));
  assert(!calls.some(c=>c[0]==='lt'&&c[2]==='2026-09-27T21:00:00.000Z'));
 });
+test('successor lookup isolates restaurant and delivery concepts on the same drawer',async()=>{
+ const calls=[];const chain=new Proxy({}, {get:(_,key)=>key==='then'?resolve=>resolve({data:[],error:null}):(...args)=>{calls.push([key,...args]);return chain;}});
+ const mod=load('src/pos/services/shiftReportingPeriod.ts',{'./preparingOrders':days,'../../api/supabase':{supabase:{from:()=>chain}}});
+ await mod.loadShiftReportingPeriod({id:'am',date:'2026-11-30',created_at:'2026-11-30T05:17:50Z',restaurant_id:'r',branch_id:'b',terminal_id:'BADARO-DRAWER-01',concept_id:'00000000-0000-0000-0000-000000000001'},['BADARO-DRAWER-01']);
+ assert(calls.some(c=>c[0]==='or'&&String(c[1]).includes('00000000-0000-0000-0000-000000000001')&&String(c[1]).includes('concept_id.is.null')));
+ calls.length=0;
+ await mod.loadShiftReportingPeriod({id:'ovr',date:'2026-11-30',created_at:'2026-11-30T11:52:55Z',restaurant_id:'r',branch_id:'b',terminal_id:'BADARO-DRAWER-01',concept_id:'00000000-0000-0000-0000-000000000002'},['BADARO-DRAWER-01']);
+ assert(calls.some(c=>c[0]==='eq'&&c[1]==='concept_id'&&c[2]==='00000000-0000-0000-0000-000000000002'));
+});

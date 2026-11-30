@@ -2635,7 +2635,14 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
           } catch (e) {}
         }
       } catch (error: any) {
-        if (!cancelled) { setProducts([]); setCategories([]); setInitialLoadError(error.message || 'Could not refresh the POS catalogue.'); }
+        if (!cancelled) {
+          // Preserve already-loaded menu when offline or on transient focus refresh errors
+          setProducts((prev: any[]) => {
+            if (prev && prev.length > 0) return prev;
+            setInitialLoadError(error.message || 'Could not refresh the POS catalogue.');
+            return [];
+          });
+        }
       }
     };
     void refreshCatalog(); window.addEventListener('focus', refreshCatalog);
@@ -8757,6 +8764,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
               branchId: selectedShift.branch_id || currentBranchId,
               externalBranchId: commerceBranchLink?.external_branch_id,
               restaurantId: selectedShift.restaurant_id || currentRestaurantId,
+              conceptId: selectedShift.concept_id,
               openingUsd: Number(selectedShift.opening_usd || 0),
               openingLbp: Number(selectedShift.opening_lbp || 0)
             });

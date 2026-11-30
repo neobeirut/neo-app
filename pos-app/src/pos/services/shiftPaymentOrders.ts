@@ -10,10 +10,13 @@ export function paymentTime(order: any, tenders: any[]) {
   return order.completed_at || order.created_at;
 }
 
+const DEFAULT_RESTAURANT_CONCEPT_ID = '00000000-0000-0000-0000-000000000001';
+
 export async function loadShiftPaymentOrders(params: {
   restaurantId: string;
   branchIds: string[];
   terminalIds?: string[];
+  conceptId?: string | null;
   startTime: string;
   endTime: string;
   endExclusive?: boolean;
@@ -118,9 +121,18 @@ export async function loadShiftPaymentOrders(params: {
     }
   }
 
-  // 4. Exact payment window filtering
+  // 4. Exact payment window & concept filtering
   const start = startMs, end = endMs;
+  const hasConceptScope = params.conceptId !== undefined;
+  const isDeliveryConcept = Boolean(params.conceptId && params.conceptId !== DEFAULT_RESTAURANT_CONCEPT_ID);
   return orders.filter(order => {
+    if (hasConceptScope) {
+      if (isDeliveryConcept) {
+        if (order.concept_id !== params.conceptId) return false;
+      } else {
+        if (order.concept_id && order.concept_id !== DEFAULT_RESTAURANT_CONCEPT_ID) return false;
+      }
+    }
     const time = paymentTime(order, tenders);
     if (!time) return false;
     const paid = Date.parse(time);

@@ -132,6 +132,7 @@ export async function calculateShiftReconciliation(params: {
   branchId?: string;
   externalBranchId?: string;
   restaurantId?: string;
+  conceptId?: string | null;
   endExclusive?: boolean;
   locationKey: string;
   shiftId?: string;
@@ -171,6 +172,7 @@ export async function calculateShiftReconciliation(params: {
           restaurantId: params.restaurantId || getGlobalRestaurantId(),
           branchIds,
           terminalIds: params.terminalIds?.length ? params.terminalIds : (params.terminalId ? [params.terminalId] : []),
+          conceptId: params.conceptId,
           startTime: params.startTime,
           endTime: end,
           endExclusive: params.endExclusive
@@ -606,7 +608,7 @@ export async function getDailyBranchControlSummary(branchIdentifier: string, dat
       for (const shift of openShifts) {
         const aliases = await getDrawerTerminalAliases(shift.branch_id || liveBranchId, shift.terminal_id);
         const period = await loadShiftReportingPeriod(shift, aliases);
-        const orders = await loadShiftPaymentOrders({ restaurantId: shift.restaurant_id || getGlobalRestaurantId(), branchIds: [shift.branch_id || liveBranchId], terminalIds: aliases, startTime: period.startTime, endTime: period.endTime });
+        const orders = await loadShiftPaymentOrders({ restaurantId: shift.restaurant_id || getGlobalRestaurantId(), branchIds: [shift.branch_id || liveBranchId], terminalIds: aliases, conceptId: shift.concept_id, startTime: period.startTime, endTime: period.endTime });
         orders.forEach(o => seen.set(o.id, o));
       }
       liveOrders = [...seen.values()];
