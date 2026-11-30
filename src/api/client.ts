@@ -158,6 +158,16 @@ export const api = {
         // Auth succeeded — look up user profile
         const { data, error } = await lookupUserByEmail(normalizedEmail);
         if (error || !data) return { success: false, error: 'User profile not found.' };
+        try {
+          const { data: tok } = await supabase.rpc('issue_shift_audit_token', {
+            p_pin: null,
+            p_restaurant_id: data.restaurant_id || null,
+            p_email: normalizedEmail
+          });
+          if (tok?.token && typeof window !== 'undefined' && window.sessionStorage) {
+            window.sessionStorage.setItem('@flow_admin_audit_token', tok.token);
+          }
+        } catch {}
         return finaliseUser(data);
       }
 
@@ -178,7 +188,19 @@ export const api = {
           data = fb.data; error = fb.error;
         }
 
-        if (!error && data) return finaliseUser(data);
+        if (!error && data) {
+          try {
+            const { data: tok } = await supabase.rpc('issue_shift_audit_token', {
+              p_pin: pinCode,
+              p_restaurant_id: data.restaurant_id || null,
+              p_email: normalizedEmail
+            });
+            if (tok?.token && typeof window !== 'undefined' && window.sessionStorage) {
+              window.sessionStorage.setItem('@flow_admin_audit_token', tok.token);
+            }
+          } catch {}
+          return finaliseUser(data);
+        }
       }
 
       // 3. Also try matching just by email (in case password was typed in email field by mistake)
@@ -5004,6 +5026,197 @@ export const api = {
     return { success: true };
   },
 
+  resetAllStockToZero: async (options: {
+    branch?: string;
+    location?: string;
+    reason?: string;
+    created_by?: string;
+    fallbackZeroItems?: Array<{
+      id: string;
+      name: string;
+      department?: string;
+      sub_department?: string;
+      unit?: string;
+      par_level?: number;
+      unit_cost?: number;
+    }>;
+  } = {}) => {
+    const rid = getRestaurantId();
+    const nowIso = new Date().toISOString();
+    const resetBatchId = `RESET-${Date.now()}`;
+    const reasonText = (options.reason || '').trim() || 'Bulk stock reset to zero';
+    const actor = options.created_by || 'Admin';
+
+    const [balRes, branchesRes, locsRes] = await Promise.all([
+      rid
+        ? supabase.from('inventory_stock_balances').select('*').eq('restaurant_id', rid)
+        : supabase.from('inventory_stock_balances').select('*'),
+      rid
+        ? supabase.from('branches').select('id, name').eq('restaurant_id', rid)
+        : supabase.from('branches').select('id, name'),
+      rid
+        ? supabase.from('inventory_locations').select('id, name').or(`restaurant_id.eq.${rid},restaurant_id.is.null`)
+        : supabase.from('inventory_locations').select('id, name')
+    ]);
+
+    if (balRes.error) return { success: false, error: balRes.error.message };
+
+    const branchMap = new Map((branchesRes.data || []).map((b: any) => [b.id, b.name]));
+    const locMap = new Map((locsRes.data || []).map((l: any) => [l.id, l.name]));
+
+    let rows = (balRes.data || []).map((row: any) => ({
+      ...row,
+      branch: row.branch || (row.branch_id ? branchMap.get(row.branch_id) : null) || 'Main Branch',
+      location: row.location || (row.location_id ? locMap.get(row.location_id) : null) || 'Main Kitchen',
+    }));
+
+    if (options.branch && options.branch !== 'All') {
+      const bLower = options.branch.trim().toLowerCase();
+      rows = rows.filter((r: any) =>
+        (r.branch && r.branch.trim().toLowerCase() === bLower) ||
+        r.branch_id === options.branch
+      );
+    }
+
+    if (options.location && options.location !== 'All') {
+      const lLower = options.location.trim().toLowerCase();
+      rows = rows.filter((r: any) =>
+        (r.location && r.location.trim().toLowerCase() === lLower) ||
+        r.location_id === options.location
+      );
+    }
+
+    const nonZeroRows = rows.filter((r: any) => Number(r.current_stock || 0) !== 0);
+
+    // 1. Reset all matching non-zero balance rows to 0 in chunks
+    const CHUNK_SIZE = 200;
+    for (let i = 0; i < nonZeroRows.length; i += CHUNK_SIZE) {
+      const chunkIds = nonZeroRows.slice(i, i + CHUNK_SIZE).map((r: any) => r.id).filter(Boolean);
+      if (chunkIds.length === 0) continue;
+      const { error: updErr } = await supabase
+        .from('inventory_stock_balances')
+        .update({
+          current_stock: 0,
+          negative_stock: false,
+          last_updated: nowIso,
+          updated_at: nowIso,
+        })
+        .in('id', chunkIds);
+      if (updErr) return { success: false, error: updErr.message };
+    }
+
+    // 2. Ensure any legacy count-only non-zero catalog items get a 0 balance row so UI shows 0
+    let fallbackCreated = 0;
+    const existingItemIds = new Set(rows.map((r: any) => r.item_id).filter(Boolean));
+    const existingItemNames = new Set(rows.map((r: any) => (r.item_name || '').trim().toLowerCase()).filter(Boolean));
+    const missingFallbackItems = (options.fallbackZeroItems || []).filter(
+      (it) => it.id && !existingItemIds.has(it.id) && !existingItemNames.has((it.name || '').trim().toLowerCase())
+    );
+
+    if (missingFallbackItems.length > 0) {
+      const matchedBranch = (options.branch && options.branch !== 'All')
+        ? (branchesRes.data || []).find((b: any) => b.id === options.branch || b.name?.toLowerCase() === options.branch!.toLowerCase())
+        : (branchesRes.data || [])[0];
+      const matchedLoc = (options.location && options.location !== 'All')
+        ? (locsRes.data || []).find((l: any) => l.id === options.location || l.name?.toLowerCase() === options.location!.toLowerCase())
+        : (locsRes.data || [])[0];
+
+      if (matchedBranch?.id && matchedLoc?.id) {
+        const baselineRows = missingFallbackItems.map((it) => ({
+          restaurant_id: rid,
+          branch_id: matchedBranch.id,
+          branch: matchedBranch.name,
+          location_id: matchedLoc.id,
+          location: matchedLoc.name,
+          item_id: it.id,
+          item_name: it.name,
+          department: it.department || 'Kitchen',
+          sub_department: it.sub_department || null,
+          unit: it.unit || 'pcs',
+          current_stock: 0,
+          negative_stock: false,
+          par_level: Number(it.par_level || 0),
+          unit_cost: Number(it.unit_cost || 0),
+          last_updated: nowIso,
+          updated_at: nowIso,
+        }));
+        for (let i = 0; i < baselineRows.length; i += CHUNK_SIZE) {
+          const { error: upsertErr } = await supabase
+            .from('inventory_stock_balances')
+            .upsert(baselineRows.slice(i, i + CHUNK_SIZE), {
+              onConflict: 'restaurant_id,branch_id,location_id,item_id',
+            });
+          if (!upsertErr) fallbackCreated += baselineRows.slice(i, i + CHUNK_SIZE).length;
+        }
+      }
+    }
+
+    // 3. Record offsetting audit entries in inventory_adjustments and inventory_movements
+    if (nonZeroRows.length > 0) {
+      const adjustmentPayloads = nonZeroRows.map((r: any) => {
+        const prevStock = Number(r.current_stock || 0);
+        const delta = -prevStock;
+        const absQty = Math.abs(delta);
+        const unitCost = Number(r.unit_cost || 0);
+        return {
+          restaurant_id: rid,
+          branch: r.branch,
+          location: r.location,
+          item_id: r.item_id || null,
+          item_name: r.item_name || 'Item',
+          adjustment_type: delta < 0 ? 'Correction (-)' : 'Correction (+)',
+          quantity: absQty,
+          unit: r.unit || 'pcs',
+          unit_cost: unitCost,
+          total_value: absQty * unitCost,
+          reason: `[Reset Stock to Zero] ${reasonText}`,
+          created_by: actor,
+        };
+      });
+
+      for (let i = 0; i < adjustmentPayloads.length; i += CHUNK_SIZE) {
+        const { error: adjErr } = await supabase
+          .from('inventory_adjustments')
+          .insert(adjustmentPayloads.slice(i, i + CHUNK_SIZE));
+        if (adjErr) console.warn('Bulk reset adjustment log warning:', adjErr.message);
+      }
+
+      const movementPayloads = nonZeroRows
+        .filter((r: any) => r.item_id && r.branch_id && r.location_id)
+        .map((r: any) => {
+          const prevStock = Number(r.current_stock || 0);
+          return {
+            restaurant_id: rid,
+            branch_id: r.branch_id,
+            location_id: String(r.location_id),
+            catalog_item_id: r.item_id,
+            movement_type: 'STOCK_ADJUSTMENT',
+            source_type: 'INVENTORY_ADJUSTMENT',
+            source_id: resetBatchId,
+            source_line_id: String(r.id),
+            quantity_delta: -prevStock,
+            unit: r.unit || 'pcs',
+            unit_cost: Number(r.unit_cost || 0),
+            notes: `Reset Stock to Zero: ${reasonText}`,
+            created_by: actor,
+          };
+        });
+
+      for (let i = 0; i < movementPayloads.length; i += CHUNK_SIZE) {
+        const { error: movErr } = await supabase
+          .from('inventory_movements')
+          .insert(movementPayloads.slice(i, i + CHUNK_SIZE));
+        if (movErr) console.warn('Bulk reset movement log warning:', movErr.message);
+      }
+    }
+
+    return {
+      success: true,
+      resetCount: nonZeroRows.length + fallbackCreated,
+      totalMatched: rows.length + fallbackCreated,
+    };
+  },
+
   getStockCounts: async (branch?: string) => {
     const rid = getRestaurantId();
     let query = supabase.from('inventory_counts').select('*');
@@ -5061,6 +5274,7 @@ export const api = {
     if (branchId && locationId) {
       // 1. Ensure baseline stock balance rows exist for all counted items so prepare_stock_count_sheet & reconciliation include every item
       const validItems = (items || []).filter((it: any) => it.item_id);
+      const CHUNK_SIZE = 200;
       if (validItems.length > 0) {
         const baselineBalances = validItems.map((it: any) => ({
           restaurant_id: rid,
@@ -5077,9 +5291,14 @@ export const api = {
           par_level: Number(it.par_level || 0),
           unit_cost: Number(it.unit_cost || 0),
         }));
-        await supabase
-          .from('inventory_stock_balances')
-          .upsert(baselineBalances, { onConflict: 'restaurant_id,branch_id,location_id,item_id', ignoreDuplicates: true });
+        for (let i = 0; i < baselineBalances.length; i += CHUNK_SIZE) {
+          await supabase
+            .from('inventory_stock_balances')
+            .upsert(baselineBalances.slice(i, i + CHUNK_SIZE), {
+              onConflict: 'restaurant_id,branch_id,location_id,item_id',
+              ignoreDuplicates: true,
+            });
+        }
       }
 
       // 2. Prepare stock count sheet snapshot via canonical RPC
@@ -5093,23 +5312,44 @@ export const api = {
 
       if (!sheetRes.error && sheetRes.data?.count_id) {
         const countId = sheetRes.data.count_id;
-        // 3. Update item actual_count_qty AND count_qty for compatibility across Web Admin & Mobile
-        for (const item of items) {
-          if (item.item_id && item.count_qty !== undefined) {
-            const qtyNum = Math.max(0, Number(item.count_qty || 0));
-            await supabase
-              .from('inventory_counts')
-              .update({
-                actual_count_qty: qtyNum,
-                count_qty: qtyNum,
-                par_level: Number(item.par_level || 0),
-                notes: item.notes || header.notes || null,
-                status: 'Completed',
-                updated_at: nowIso,
-              })
-              .eq('count_id', countId)
-              .eq('item_id', item.item_id);
-          }
+        // 3. Bulk-initialize all rows in this count sheet to 0 / Completed in 1 query,
+        //    then only update items with non-zero counts or item-specific notes in parallel batches.
+        await supabase
+          .from('inventory_counts')
+          .update({
+            actual_count_qty: 0,
+            count_qty: 0,
+            notes: header.notes || null,
+            status: 'Completed',
+            updated_at: nowIso,
+          })
+          .eq('count_id', countId);
+
+        const nonDefaultItems = validItems.filter((item: any) => {
+          const qtyNum = Math.max(0, Number(item.count_qty || 0));
+          return qtyNum > 0 || Boolean(item.notes);
+        });
+
+        const PARALLEL_BATCH = 25;
+        for (let i = 0; i < nonDefaultItems.length; i += PARALLEL_BATCH) {
+          const batch = nonDefaultItems.slice(i, i + PARALLEL_BATCH);
+          await Promise.all(
+            batch.map((item: any) => {
+              const qtyNum = Math.max(0, Number(item.count_qty || 0));
+              return supabase
+                .from('inventory_counts')
+                .update({
+                  actual_count_qty: qtyNum,
+                  count_qty: qtyNum,
+                  par_level: Number(item.par_level || 0),
+                  notes: item.notes || header.notes || null,
+                  status: 'Completed',
+                  updated_at: nowIso,
+                })
+                .eq('count_id', countId)
+                .eq('item_id', item.item_id);
+            })
+          );
         }
         // 4. Reconcile count (default to true when status is Completed or auto_reconcile is set)
         if (header.auto_reconcile !== false) {

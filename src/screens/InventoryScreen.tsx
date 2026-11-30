@@ -17,7 +17,8 @@ import {
   ChevronDown,
   ChevronRight,
   Plus,
-  Trash2
+  Trash2,
+  RotateCcw
 } from 'lucide-react';
 import { api } from '../api/client';
 import { supabase } from '../api/supabase';
@@ -77,6 +78,12 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
   const [showAdjustmentModal, setShowAdjustmentModal] = useState<boolean>(false);
   const [showTransferModal, setShowTransferModal] = useState<boolean>(false);
   const [showLocationManagerModal, setShowLocationManagerModal] = useState<boolean>(false);
+  const [showResetStockModal, setShowResetStockModal] = useState<boolean>(false);
+  const [resetBranch, setResetBranch] = useState<string>('All');
+  const [resetLocation, setResetLocation] = useState<string>('All');
+  const [resetReason, setResetReason] = useState<string>('');
+  const [resetConfirmText, setResetConfirmText] = useState<string>('');
+  const [resettingStock, setResettingStock] = useState<boolean>(false);
   const [viewDetailsModal, setViewDetailsModal] = useState<any>(null);
   const [newLocationName, setNewLocationName] = useState<string>('');
   const [newLocationDept, setNewLocationDept] = useState<string>('Kitchen');
@@ -246,6 +253,61 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
       loadInitialData();
     } else {
       alert(`Error deleting location: ${res.error}`);
+    }
+  };
+
+  const openResetStockModal = () => {
+    setResetBranch(selectedBranch || 'All');
+    setResetLocation(selectedLocation || 'All');
+    setResetReason('');
+    setResetConfirmText('');
+    setShowResetStockModal(true);
+  };
+
+  const handleResetStockToZero = async () => {
+    if (resetConfirmText.trim().toUpperCase() !== 'RESET') {
+      alert('Please type RESET to confirm resetting stock to zero.');
+      return;
+    }
+
+    setResettingStock(true);
+    try {
+      const fallbackZeroItems = catalogItems
+        .filter((catItem) => {
+          const matchedDisplay = displayBalances.find((d) => d.id === catItem.id);
+          return matchedDisplay && Number(matchedDisplay.current_stock || 0) !== 0;
+        })
+        .map((catItem) => ({
+          id: catItem.id,
+          name: catItem.name,
+          department: catItem.department,
+          sub_department: catItem.sub_department,
+          unit: catItem.base_unit || catItem.unit || 'pcs',
+          par_level: Number(catItem.par_level || 0),
+          unit_cost: Number(catItem.price_usd || catItem.unit_cost || 0),
+        }));
+
+      const res = await api.resetAllStockToZero({
+        branch: resetBranch,
+        location: resetLocation,
+        reason: resetReason,
+        created_by: user?.name || user?.email || 'Admin',
+        fallbackZeroItems,
+      });
+
+      if (res.success) {
+        setShowResetStockModal(false);
+        setResetConfirmText('');
+        setResetReason('');
+        alert(`Stock reset to 0 completed. ${res.resetCount || 0} non-zero item balance(s) were zeroed and logged.`);
+        await fetchStockData();
+      } else {
+        alert(`Error resetting stock: ${res.error}`);
+      }
+    } catch (err: any) {
+      alert(`Error resetting stock: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setResettingStock(false);
     }
   };
 
@@ -900,6 +962,14 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
           <p>Real-time stock ledger, physical stocktakes, manual stock adjustments, and internal transfers.</p>
         </div>
         <div className="inventory-actions">
+          <button
+            className="btn-secondary"
+            onClick={openResetStockModal}
+            disabled={loading}
+            style={{ color: '#dc2626', borderColor: '#fca5a5', background: '#fef2f2' }}
+          >
+            <RotateCcw size={16} /> Reset Stock to 0
+          </button>
           <button className="btn-secondary" onClick={() => setShowLocationManagerModal(true)}>
             <MapPin size={16} /> Manage Locations
           </button>
@@ -1916,9 +1986,9 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
               </div>
             </div>
             <div className="inv-modal-footer">
-              <button className="btn-secondary" onClick={() => setShowStocktakeModal(false)}>Cancel</button>
-              <button className="btn-primary" onClick={handleSaveStockCount}>
-                <Save size={16} /> Save & Post Stock Count
+              <button className="btn-secondary" disabled={loading} onClick={() => setShowStocktakeModal(false)}>Cancel</button>
+              <button className="btn-primary" disabled={loading} onClick={handleSaveStockCount}>
+                <Save size={16} /> {loading ? 'Saving & Posting...' : 'Save & Post Stock Count'}
               </button>
             </div>
           </div>
@@ -2418,6 +2488,128 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
             </div>
             <div className="inv-modal-footer">
               <button className="btn-secondary" onClick={() => setShowLocationManagerModal(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 6: Reset Stock to Zero */}
+      {showResetStockModal && (
+        <div className="inv-modal-overlay">
+          <div className="inv-modal-content" style={{ maxWidth: '520px' }}>
+            <div className="inv-modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertTriangle size={20} color="#dc2626" />
+                <h3 style={{ margin: 0, color: '#991b1b' }}>Reset Stock to Zero</h3>
+              </div>
+              <X
+                size={20}
+                style={{ cursor: 'pointer' }}
+                onClick={() => !resettingStock && setShowResetStockModal(false)}
+              />
+            </div>
+            <div className="inv-modal-body">
+              <div style={{
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                borderRadius: '8px',
+                padding: '12px 14px',
+                marginBottom: '16px',
+                color: '#991b1b',
+                fontSize: '13px',
+                lineHeight: 1.5
+              }}>
+                <strong>Warning:</strong> This will set the current stock of all matching items (both positive and negative balances) to <strong>0</strong>. Offsetting adjustment and ledger movement entries will be logged for auditability.
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '14px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
+                    Branch Scope
+                  </label>
+                  <select
+                    className="inventory-filter-select"
+                    style={{ width: '100%' }}
+                    value={resetBranch}
+                    disabled={resettingStock}
+                    onChange={(e) => setResetBranch(e.target.value)}
+                  >
+                    <option value="All">All Branches</option>
+                    {branches.map((b: any) => (
+                      <option key={b.id || b.name} value={b.name}>{b.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
+                    Storage Location Scope
+                  </label>
+                  <select
+                    className="inventory-filter-select"
+                    style={{ width: '100%' }}
+                    value={resetLocation}
+                    disabled={resettingStock}
+                    onChange={(e) => setResetLocation(e.target.value)}
+                  >
+                    <option value="All">All Locations</option>
+                    {locations.map((loc: any) => (
+                      <option key={loc.id || loc.name} value={loc.name}>{loc.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ marginBottom: '14px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
+                  Reason / Audit Note (optional)
+                </label>
+                <input
+                  type="text"
+                  className="inventory-filter-select"
+                  style={{ width: '100%' }}
+                  placeholder="e.g. Opening reset before full physical stocktake"
+                  value={resetReason}
+                  disabled={resettingStock}
+                  onChange={(e) => setResetReason(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#991b1b', marginBottom: '6px' }}>
+                  Type <code>RESET</code> to confirm
+                </label>
+                <input
+                  type="text"
+                  className="inventory-filter-select"
+                  style={{ width: '100%', borderColor: '#fca5a5' }}
+                  placeholder="RESET"
+                  value={resetConfirmText}
+                  disabled={resettingStock}
+                  onChange={(e) => setResetConfirmText(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="inv-modal-footer">
+              <button
+                className="btn-secondary"
+                disabled={resettingStock}
+                onClick={() => setShowResetStockModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                className="btn-primary"
+                disabled={resettingStock || resetConfirmText.trim().toUpperCase() !== 'RESET'}
+                onClick={handleResetStockToZero}
+                style={{
+                  background: resettingStock || resetConfirmText.trim().toUpperCase() !== 'RESET' ? '#fca5a5' : '#dc2626',
+                  borderColor: '#dc2626',
+                  cursor: resettingStock || resetConfirmText.trim().toUpperCase() !== 'RESET' ? 'not-allowed' : 'pointer'
+                }}
+              >
+                <RotateCcw size={15} /> {resettingStock ? 'Resetting...' : 'Reset All Matching Stock to 0'}
+              </button>
             </div>
           </div>
         </div>
