@@ -5,6 +5,8 @@ import type { ShiftCashRecord } from '../services/shiftCashBridge';
 interface DailyBranchControlScreenProps {
   branchIdentifier: string;
   branchName: string;
+  conceptId?: string;
+  conceptName?: string;
   onClose: () => void;
   onSelectShiftReport?: (shift: ShiftCashRecord) => void;
 }
@@ -12,6 +14,8 @@ interface DailyBranchControlScreenProps {
 export const DailyBranchControlScreen: React.FC<DailyBranchControlScreenProps> = ({
   branchIdentifier,
   branchName,
+  conceptId,
+  conceptName,
   onClose,
   onSelectShiftReport
 }) => {
@@ -26,7 +30,7 @@ export const DailyBranchControlScreen: React.FC<DailyBranchControlScreenProps> =
     setLoading(true);
     setError(null);
     try {
-      const res = await getDailyBranchControlSummary(branchIdentifier, selectedDate);
+      const res = await getDailyBranchControlSummary(branchIdentifier, selectedDate, conceptId);
       if (res.success) {
         setSummaryData(res.summary);
         setShifts(res.shifts);
@@ -43,7 +47,7 @@ export const DailyBranchControlScreen: React.FC<DailyBranchControlScreenProps> =
 
   useEffect(() => {
     loadDailyData();
-  }, [branchIdentifier, selectedDate]);
+  }, [branchIdentifier, selectedDate, conceptId]);
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
@@ -56,7 +60,9 @@ export const DailyBranchControlScreen: React.FC<DailyBranchControlScreenProps> =
             </div>
             <div>
               <h2 className="font-extrabold text-lg text-slate-900">Daily Branch Control Dashboard</h2>
-              <p className="text-xs text-slate-500 font-medium">Branch: {branchName} • Shift Reconciliation Overview</p>
+              <p className="text-xs text-slate-500 font-medium">
+                Branch: {branchName}{conceptName ? ` • ${conceptName}` : ''} • Shift Reconciliation Overview
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -107,8 +113,22 @@ export const DailyBranchControlScreen: React.FC<DailyBranchControlScreenProps> =
                 </div>
                 <div className="bg-slate-50/80 p-4 rounded-xl border border-slate-200">
                   <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider block">Discounts & Refunds</span>
-                  <span className="text-xl font-black text-rose-600">-${(summaryData.totalDiscounts + summaryData.totalRefunds).toFixed(2)}</span>
-                  <span className="text-[10px] text-slate-500 font-medium block mt-1">Discounts: ${summaryData.totalDiscounts.toFixed(2)}</span>
+                  <div className="mt-1 space-y-0.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 font-semibold">Toters + NokNok:</span>
+                      <span className="font-mono font-black text-rose-600">-${Number(summaryData.aggregatorDiscounts || 0).toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-600 font-semibold">Other Discounts:</span>
+                      <span className="font-mono font-black text-rose-600">-${Number(summaryData.otherDiscounts ?? summaryData.totalDiscounts ?? 0).toFixed(2)}</span>
+                    </div>
+                    {Number(summaryData.totalRefunds || 0) > 0 && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-600 font-semibold">Refunds:</span>
+                        <span className="font-mono font-black text-rose-600">-${Number(summaryData.totalRefunds || 0).toFixed(2)}</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <div className="bg-slate-50/80 p-4 rounded-xl border border-slate-200">
                   <span className="text-[11px] text-slate-500 font-bold uppercase tracking-wider block">USD Cash Variance</span>

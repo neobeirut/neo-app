@@ -42,6 +42,8 @@ export interface ShiftReconciliationSummary {
   ordersCount: number;
   grossSales: number;
   totalDiscounts: number;
+  aggregatorDiscounts: number;
+  otherDiscounts: number;
   discountedOrdersCount: number;
   totalRefunds: number;
   netSales: number;
@@ -183,21 +185,38 @@ export async function calculateShiftReconciliation(params: {
           // Aggregate tenders by payment method
           let cash_usd = 0, cash_lbp = 0, whish_usd = 0, card_usd = 0,
               toters_usd = 0, toters_orders = 0, noknok_usd = 0, noknok_orders = 0, other_usd = 0;
-          let grossSales = 0, totalDiscounts = 0, discountedOrdersCount = 0, totalCovers = 0;
+          let grossSales = 0, netSales = 0, totalDiscounts = 0, aggregatorDiscounts = 0, otherDiscounts = 0, discountedOrdersCount = 0, totalCovers = 0;
           let pos = 0, dine_in = 0, takeaway = 0, delivery = 0, whatsapp = 0, toters_ch = 0, noknok_ch = 0;
 
           for (const o of orders) {
             const total = Number(o.total_amount) || 0;
-            const discount = Number(o.discount_amount) || 0;
-            const subtotal = Number(o.subtotal_amount) || total + discount;
+            const rawDiscount = Number(o.discount_amount) || 0;
+            const subtotal = Number(o.subtotal_amount) || total + rawDiscount;
+            const discount = rawDiscount > 0 ? rawDiscount : Math.max(0, subtotal - total);
             grossSales += subtotal;
+            netSales += total;
             totalDiscounts += discount;
             if (discount > 0) discountedOrdersCount++;
             totalCovers += Number(o.guest_count) || 0;
 
-            // Classify payment method → tender bucket
+            // Classify payment method & order origin → tender bucket
+            // Aggregator origins (Toters, NokNok) are always non-cash platform settlements
             const pm = (o.payment_method || '').toLowerCase();
-            if (pm.includes('cash') && pm.includes('lbp')) {
+            const src = (o.order_source || '').toLowerCase();
+            const isToters = src.includes('toter') || pm.includes('toter');
+            const isNoknok = src.includes('noknok') || src.includes('nok nok') || pm.includes('noknok') || pm.includes('nok nok');
+
+            if (isToters || isNoknok) {
+              aggregatorDiscounts += discount;
+            } else {
+              otherDiscounts += discount;
+            }
+
+            if (isToters) {
+              toters_usd += total; toters_orders++;
+            } else if (isNoknok) {
+              noknok_usd += total; noknok_orders++;
+            } else if (pm.includes('cash') && pm.includes('lbp')) {
               // Cash paid in LBP — convert to LBP amount using exchange_rate
               const rate = Number(o.exchange_rate) || 90000;
               cash_lbp += total * rate;
@@ -205,10 +224,6 @@ export async function calculateShiftReconciliation(params: {
               whish_usd += total;
             } else if (pm.includes('card') || pm.includes('credit')) {
               card_usd += total;
-            } else if (pm.includes('toters')) {
-              toters_usd += total; toters_orders++;
-            } else if (pm.includes('noknok') || pm.includes('nok nok')) {
-              noknok_usd += total; noknok_orders++;
             } else if (pm === '' || pm.includes('cash')) {
               // Default cash is USD
               cash_usd += total;
@@ -217,10 +232,9 @@ export async function calculateShiftReconciliation(params: {
             }
 
             // Channel breakdown
-            const src = (o.order_source || '').toLowerCase();
             const otype = (o.order_type || '').toLowerCase();
-            if (src.includes('toters')) toters_ch++;
-            else if (src.includes('noknok')) noknok_ch++;
+            if (src.includes('toter')) toters_ch++;
+            else if (src.includes('noknok') || src.includes('nok nok')) noknok_ch++;
             else if (src.includes('whatsapp')) whatsapp++;
             else pos++;
 
@@ -229,7 +243,6 @@ export async function calculateShiftReconciliation(params: {
             else if (otype.includes('delivery')) delivery++;
           }
 
-          const netSales = grossSales - totalDiscounts;
           const ordersCount = orders.length;
           const cash_lbp_usd_equiv = cash_lbp / 90000; // fallback rate
 
@@ -238,6 +251,8 @@ export async function calculateShiftReconciliation(params: {
             ordersCount,
             grossSales: parseFloat(grossSales.toFixed(2)),
             totalDiscounts: parseFloat(totalDiscounts.toFixed(2)),
+            aggregatorDiscounts: parseFloat(aggregatorDiscounts.toFixed(2)),
+            otherDiscounts: parseFloat(otherDiscounts.toFixed(2)),
             discountedOrdersCount,
             totalRefunds: 0,
             netSales: parseFloat(netSales.toFixed(2)),
@@ -270,7 +285,7 @@ export async function calculateShiftReconciliation(params: {
     if (!data) {
       data = {
         locationKey: params.locationKey,
-        ordersCount: 0, grossSales: 0, totalDiscounts: 0, discountedOrdersCount: 0,
+        ordersCount: 0, grossSales: 0, totalDiscounts: 0, aggregatorDiscounts: 0, otherDiscounts: 0, discountedOrdersCount: 0,
         totalRefunds: 0, netSales: 0, avgTicket: 0, totalCovers: 0, voidCount: 0, voidTotal: 0,
         tenders: { cash_usd: 0, cash_lbp: 0, cash_lbp_usd_equiv: 0, whish_usd: 0, card_usd: 0, toters_usd: 0, toters_orders: 0, noknok_usd: 0, noknok_orders: 0, other_usd: 0 },
         refunds: { cash_usd: 0, cash_lbp: 0 },
@@ -330,6 +345,8 @@ export async function calculateShiftReconciliation(params: {
       ordersCount: data.ordersCount || 0,
       grossSales: data.grossSales || 0,
       totalDiscounts: data.totalDiscounts || 0,
+      aggregatorDiscounts: data.aggregatorDiscounts || 0,
+      otherDiscounts: data.otherDiscounts || 0,
       discountedOrdersCount: data.discountedOrdersCount || 0,
       totalRefunds: data.totalRefunds || 0,
       netSales: data.netSales || 0,
@@ -487,6 +504,8 @@ export function generateShiftReportPrintPayload(params: {
     financialTotals: {
       grossSales: reconciliation.grossSales,
       totalDiscounts: reconciliation.totalDiscounts,
+      aggregatorDiscounts: reconciliation.aggregatorDiscounts || 0,
+      otherDiscounts: reconciliation.otherDiscounts || 0,
       discountedOrders: reconciliation.discountedOrdersCount,
       totalRefunds: reconciliation.totalRefunds,
       netSales: reconciliation.netSales,
@@ -568,9 +587,10 @@ export async function printShiftReport(printPayload: any): Promise<{ success: bo
  * For open shifts with no kpi_summary snapshot yet, falls back to a live pos_orders query
  * so the Daily Branch Control popup shows real values even before the shift is closed.
  */
-export async function getDailyBranchControlSummary(branchIdentifier: string, dateStr?: string) {
+export async function getDailyBranchControlSummary(branchIdentifier: string, dateStr?: string, conceptId?: string | null) {
   // Use Asia/Beirut local date boundary
   const targetDate = dateStr || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Beirut' }).format(new Date());
+  const DEFAULT_NEO_CONCEPT_ID = '00000000-0000-0000-0000-000000000001';
   try {
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(branchIdentifier);
     let query = supabase
@@ -584,13 +604,32 @@ export async function getDailyBranchControlSummary(branchIdentifier: string, dat
       query = query.ilike('branch', `%${branchIdentifier.trim()}%`);
     }
 
+    // Strict concept isolation: each concept only sees its own shifts (no cross-concept combination)
+    if (conceptId) {
+      if (conceptId === DEFAULT_NEO_CONCEPT_ID) {
+        if (typeof query.or === 'function') {
+          query = query.or(`concept_id.eq.${DEFAULT_NEO_CONCEPT_ID},concept_id.is.null`);
+        }
+      } else {
+        query = query.eq('concept_id', conceptId);
+      }
+    }
+
     const { data: shifts, error } = await query.order('created_at', { ascending: true });
 
     if (error) {
       return { success: false, error: error.message, shifts: [], summary: null };
     }
 
-    const shiftList: ShiftCashRecord[] = shifts || [];
+    // Secondary in-memory concept guard (handles mock/fallback queries where .or() may be bypassed)
+    const rawShiftList: ShiftCashRecord[] = shifts || [];
+    const shiftList: ShiftCashRecord[] = conceptId
+      ? rawShiftList.filter((s: any) =>
+          conceptId === DEFAULT_NEO_CONCEPT_ID
+            ? (!s.concept_id || s.concept_id === DEFAULT_NEO_CONCEPT_ID)
+            : s.concept_id === conceptId
+        )
+      : rawShiftList;
 
     // ── Live fallback: for open shifts missing kpi_summary, query pos_orders directly ──
     const openShifts = shiftList.filter((s: any) => !s.kpi_summary);
@@ -608,7 +647,14 @@ export async function getDailyBranchControlSummary(branchIdentifier: string, dat
       for (const shift of openShifts) {
         const aliases = await getDrawerTerminalAliases(shift.branch_id || liveBranchId, shift.terminal_id);
         const period = await loadShiftReportingPeriod(shift, aliases);
-        const orders = await loadShiftPaymentOrders({ restaurantId: shift.restaurant_id || getGlobalRestaurantId(), branchIds: [shift.branch_id || liveBranchId], terminalIds: aliases, conceptId: shift.concept_id, startTime: period.startTime, endTime: period.endTime });
+        const orders = await loadShiftPaymentOrders({
+          restaurantId: shift.restaurant_id || getGlobalRestaurantId(),
+          branchIds: [shift.branch_id || liveBranchId],
+          terminalIds: aliases,
+          conceptId: shift.concept_id !== undefined ? shift.concept_id : conceptId,
+          startTime: period.startTime,
+          endTime: period.endTime
+        });
         orders.forEach(o => seen.set(o.id, o));
       }
       liveOrders = [...seen.values()];
@@ -618,26 +664,39 @@ export async function getDailyBranchControlSummary(branchIdentifier: string, dat
     let liveNetSales = 0;
     let liveOrderCount = 0;
     let liveDiscounts = 0;
+    let liveAggregatorDiscounts = 0;
+    let liveOtherDiscounts = 0;
     const liveTenders = { cash_usd: 0, cash_lbp: 0, whish_usd: 0, card_usd: 0, toters_usd: 0, noknok_usd: 0 };
     for (const o of liveOrders) {
       const total = Number(o.total_amount) || 0;
       const delFee = Number(o.delivery_fee) || 0;
       const foodIncome = Math.max(0, total - delFee);
+      const rawDiscount = Number(o.discount_amount) || 0;
+      const subtotal = Number(o.subtotal_amount) || total + rawDiscount;
+      const discount = rawDiscount > 0 ? rawDiscount : Math.max(0, subtotal - total);
       liveNetSales += foodIncome;
-      liveDiscounts += Number(o.discount_amount) || 0;
+      liveDiscounts += discount;
       liveOrderCount++;
       const pm = (o.payment_method || '').toLowerCase();
+      const src = (o.order_source || '').toLowerCase();
       const curr = (o.tendered_currency || '').toLowerCase();
-      if (pm.includes('cash') && (curr === 'lbp' || pm.includes('lbp'))) {
+      const isToters = src.includes('toter') || pm.includes('toter');
+      const isNoknok = src.includes('noknok') || src.includes('nok nok') || pm.includes('noknok') || pm.includes('nok nok') || pm.includes('no knok');
+      if (isToters || isNoknok) {
+        liveAggregatorDiscounts += discount;
+      } else {
+        liveOtherDiscounts += discount;
+      }
+      if (isToters) {
+        liveTenders.toters_usd += total;
+      } else if (isNoknok) {
+        liveTenders.noknok_usd += total;
+      } else if (pm.includes('cash') && (curr === 'lbp' || pm.includes('lbp'))) {
         liveTenders.cash_lbp += foodIncome * (Number(o.exchange_rate) || 90000);
       } else if (pm.includes('whish') || pm.includes('wish')) {
         liveTenders.whish_usd += foodIncome;
       } else if (pm.includes('card') || pm.includes('visa') || pm.includes('mastercard')) {
         liveTenders.card_usd += foodIncome;
-      } else if (pm.includes('toters')) {
-        liveTenders.toters_usd += total;
-      } else if (pm.includes('noknok') || pm.includes('no knok')) {
-        liveTenders.noknok_usd += total;
       } else {
         liveTenders.cash_usd += foodIncome;
       }
@@ -655,6 +714,8 @@ export async function getDailyBranchControlSummary(branchIdentifier: string, dat
     let totalVarianceUsd = 0;
     let totalVarianceLbp = 0;
     let totalDiscounts = 0;
+    let aggregatorDiscounts = 0;
+    let otherDiscounts = 0;
     let totalRefunds = 0;
     let totalVoids = 0;
     const tenderTotals = { cash_usd: 0, cash_lbp: 0, whish_usd: 0, card_usd: 0, toters_usd: 0, noknok_usd: 0 };
@@ -674,7 +735,14 @@ export async function getDailyBranchControlSummary(branchIdentifier: string, dat
         // Closed shift: use stored snapshot (authoritative)
         totalSalesUsd += Number(kpis.netSales || 0);
         totalOrders += Number(kpis.ordersCount || 0);
-        totalDiscounts += Number(kpis.totalDiscounts || 0);
+        const shiftTotalDisc = Number(kpis.totalDiscounts || 0);
+        totalDiscounts += shiftTotalDisc;
+        if (kpis.aggregatorDiscounts !== undefined || kpis.otherDiscounts !== undefined) {
+          aggregatorDiscounts += Number(kpis.aggregatorDiscounts || 0);
+          otherDiscounts += Number(kpis.otherDiscounts || 0);
+        } else {
+          otherDiscounts += shiftTotalDisc;
+        }
         totalRefunds += Number(kpis.totalRefunds || 0);
         totalVoids += Number(kpis.voidTotal || 0);
       }
@@ -696,6 +764,8 @@ export async function getDailyBranchControlSummary(branchIdentifier: string, dat
       totalSalesUsd += liveNetSales;
       totalOrders += liveOrderCount;
       totalDiscounts += liveDiscounts;
+      aggregatorDiscounts += liveAggregatorDiscounts;
+      otherDiscounts += liveOtherDiscounts;
       tenderTotals.cash_usd += liveTenders.cash_usd;
       tenderTotals.cash_lbp += liveTenders.cash_lbp;
       tenderTotals.whish_usd += liveTenders.whish_usd;
@@ -724,6 +794,8 @@ export async function getDailyBranchControlSummary(branchIdentifier: string, dat
         totalVarianceUsd: parseFloat(totalVarianceUsd.toFixed(2)),
         totalVarianceLbp: Math.round(totalVarianceLbp),
         totalDiscounts: parseFloat(totalDiscounts.toFixed(2)),
+        aggregatorDiscounts: parseFloat(aggregatorDiscounts.toFixed(2)),
+        otherDiscounts: parseFloat(otherDiscounts.toFixed(2)),
         totalRefunds: parseFloat(totalRefunds.toFixed(2)),
         totalVoids: parseFloat(totalVoids.toFixed(2)),
         tenderTotals

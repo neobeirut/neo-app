@@ -4,10 +4,14 @@ import { canHoldPreviousPm, loadShiftHandover, handoverMessage, overdueHandoverC
 import { isScheduledCarryover } from '../services/preparingOrders';
 import { loadShiftReportingPeriod, shiftReportingPeriod } from '../services/shiftReportingPeriod';
 import { loadPreparingOrders, pendingPreparation, isFutureScheduled, businessDay } from '../services/preparingOrders';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import type { ShiftCashRecord } from '../services/shiftCashBridge';
 import {
-  closeShift,
+  ShiftClosingAuditController,
+  resolveConceptCode
+} from '../services/shiftClosingAuditService';
+import {
+  saveShiftCashWallets,
   getDailyPayments,
   getActiveWallets,
   getShiftCashByDateAndShift,
@@ -92,6 +96,7 @@ interface CloseShiftModalProps {
   locationKey: string;
   terminalId?: string;
   cashierName: string;
+  cashierId?: string;
   onShiftClosed: (closedShift: ShiftCashRecord, recon: ShiftReconciliationSummary) => void;
   onHoldShift?: (notes?: string) => Promise<{ success: boolean; error?: string }>;
 }
@@ -106,6 +111,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   locationKey,
   terminalId = 'TERM-1',
   cashierName,
+  cashierId,
   onShiftClosed,
   onHoldShift
 }) => {
@@ -208,6 +214,12 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
 
   const [onCreditLbp, setOnCreditLbp] = useState<string>(String(s.on_credit_lbp || ''));
 
+  // Non-cash Aggregator Tenders (Toters & NokNok — tracked separately and deducted from expected drawer cash)
+  const [totersUsd, setTotersUsd] = useState<string>('0');
+  const [totersOrders, setTotersOrders] = useState<number>(0);
+  const [noknokUsd, setNoknokUsd] = useState<string>('0');
+  const [noknokOrders, setNoknokOrders] = useState<number>(0);
+
   // Physical Actual Drawer Counts (0 by default)
   const [actualUsd, setActualUsd] = useState<string>('0');
   const [actualLbp, setActualLbp] = useState<string>('0');
@@ -233,6 +245,16 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   const [isFinalizing, setIsFinalizing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [cashFlowMessage, setCashFlowMessage] = useState<string | null>(null);
+
+  // Two-Stage Shift Closing & Conditional Audit State
+  const auditRef = useRef<ShiftClosingAuditController | null>(null);
+  const [stage1Completed, setStage1Completed] = useState(false);
+  const [isSubmittingStage1, setIsSubmittingStage1] = useState(false);
+  const [requiresCorrectionReason, setRequiresCorrectionReason] = useState(false);
+  const [hasPostRevealCorrection, setHasPostRevealCorrection] = useState(false);
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [correctionReasonDetail, setCorrectionReasonDetail] = useState('');
+  const committedFieldsRef = useRef<Record<string, { value: string; discrepancyUsd: number }>>({});
 
   // NumPad / Integrated Keypad State
   const [activeKeypadField, setActiveKeypadField] = useState<string>('actualUsd');
@@ -385,32 +407,61 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       ));
 
 
-      // 4. Compute Shift Sales (LBP) and On-Account (Receivables LBP)
+      // 4. Compute Shift Sales (LBP), On-Account (Receivables LBP), and Aggregator Deductions (Toters & NokNok)
       // Sales include: completed orders OR orders paid in advance
       // Unpaid open / held / preparing orders are EXCLUDED!
       let computedSalesLbp = 0;
       let computedOnCreditLbp = 0;
+      let computedTotersUsd = 0;
+      let computedTotersOrders = 0;
+      let computedNoknokUsd = 0;
+      let computedNoknokOrders = 0;
 
       shiftOrders.forEach((ord: any) => {
         {
           const orderRate = Number(ord.exchange_rate) || currentRateVal;
-          const totalLbpVal = Math.round((Number(ord.total_amount) || 0) * orderRate);
+          const totalUsdVal = Number(ord.total_amount) || 0;
+          const totalLbpVal = Math.round(totalUsdVal * orderRate);
           computedSalesLbp += totalLbpVal;
 
+          const src = String(ord.order_source || '').toLowerCase();
           const pMethod = String(ord.payment_method || '').toLowerCase();
-          if (pMethod.includes('account') || pMethod.includes('credit')) {
+          const isToters = src.includes('toter') || pMethod.includes('toter');
+          const isNoknok = src.includes('noknok') || src.includes('nok nok') || pMethod.includes('noknok') || pMethod.includes('nok nok');
+
+          if (isToters) {
+            computedTotersUsd += totalUsdVal;
+            computedTotersOrders++;
+          } else if (isNoknok) {
+            computedNoknokUsd += totalUsdVal;
+            computedNoknokOrders++;
+          } else if (pMethod.includes('account') || pMethod.includes('credit')) {
             computedOnCreditLbp += totalLbpVal;
           }
         }
       });
 
-      // If no pos_orders were found locally, fallback to reconData netSales if present
-      if (shiftOrders.length === 0 && reconData?.netSales && reconData.netSales > 0) {
-        computedSalesLbp = Math.round(reconData.netSales * currentRateVal);
+      // If no pos_orders were found locally, fallback to reconData summary if present
+      if (shiftOrders.length === 0 && reconData) {
+        if (reconData.netSales && reconData.netSales > 0) {
+          computedSalesLbp = Math.round(reconData.netSales * currentRateVal);
+        }
+        if (reconData.tenders?.toters_usd) {
+          computedTotersUsd = reconData.tenders.toters_usd;
+          computedTotersOrders = reconData.tenders.toters_orders || 0;
+        }
+        if (reconData.tenders?.noknok_usd) {
+          computedNoknokUsd = reconData.tenders.noknok_usd;
+          computedNoknokOrders = reconData.tenders.noknok_orders || 0;
+        }
       }
 
       setSalesLbp(String(computedSalesLbp));
       setOnCreditLbp(String(computedOnCreditLbp));
+      if (typeof setTotersUsd === 'function') setTotersUsd(String(parseFloat(computedTotersUsd.toFixed(2))));
+      if (typeof setTotersOrders === 'function') setTotersOrders(computedTotersOrders);
+      if (typeof setNoknokUsd === 'function') setNoknokUsd(String(parseFloat(computedNoknokUsd.toFixed(2))));
+      if (typeof setNoknokOrders === 'function') setNoknokOrders(computedNoknokOrders);
     } catch (err) {
       console.warn('Error checking open entities and sales:', err);
       setErrorMessage(err instanceof Error ? err.message : 'Could not load shift sales.');
@@ -531,6 +582,15 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
           if (res.summary.tenders?.card_usd !== undefined && res.summary.tenders.card_usd > 0) {
             setCreditCardUsd(prev => prev ? prev : String(res.summary.tenders.card_usd));
           }
+          // Seed Toters & NokNok aggregator deductions immediately from reconciliation summary
+          if (res.summary.tenders?.toters_usd !== undefined) {
+            setTotersUsd(String(parseFloat(res.summary.tenders.toters_usd.toFixed(2))));
+            setTotersOrders(res.summary.tenders.toters_orders || 0);
+          }
+          if (res.summary.tenders?.noknok_usd !== undefined) {
+            setNoknokUsd(String(parseFloat(res.summary.tenders.noknok_usd.toFixed(2))));
+            setNoknokOrders(res.summary.tenders.noknok_orders || 0);
+          }
           // Seed preliminary sales immediately from reconciliation summary so UI does not lag
           if (res.summary.netSales !== undefined && res.summary.netSales >= 0) {
             setSalesLbp(prev => prev ? prev : String(Math.round(res.summary!.netSales * activeRate)));
@@ -551,6 +611,11 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
 
               shiftOrdersList.forEach((o: any) => {
                 const pm = (o.payment_method || '').toLowerCase().trim();
+                const src = (o.order_source || '').toLowerCase().trim();
+                // Skip Toters & NokNok — they are deducted in their own dedicated aggregator lines
+                if (src.includes('toter') || pm.includes('toter') || src.includes('noknok') || src.includes('nok nok') || pm.includes('noknok') || pm.includes('nok nok')) {
+                  return;
+                }
                 const matchesThisWallet =
                   (wName && pm.includes(wName)) ||
                   (isWhishWallet && (pm.includes('wish') || pm.includes('whish') || pm.includes('wallet')));
@@ -665,6 +730,39 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     return () => { isMounted = false; };
   }, [isOpen, shiftType, date, branchName]);
 
+  // 1.c. Initialize or resume Conditional Shift Closing Audit session
+  useEffect(() => {
+    if (!isOpen || !shift?.id) return;
+    const ctrl = new ShiftClosingAuditController({
+      shiftId: shift.id,
+      restaurantId: shift.restaurant_id || getGlobalRestaurantId() || '79256f11-a9f8-4fec-901d-69baf929762d',
+      branchId: shift.branch_id || branchId || null,
+      branchName,
+      conceptId: shift.concept_id || '00000000-0000-0000-0000-000000000001',
+      conceptCode: resolveConceptCode(shift.concept_id),
+      cashierId: cashierId || null,
+      cashierName: cashierName || 'Cashier',
+      shiftDate: date || shift.date || null,
+      shiftLabel: shift.shift || shiftType,
+      exchangeRate: rate || systemRate || 90000
+    });
+    auditRef.current = ctrl;
+
+    // Restore any locally persisted Stage 1 state immediately (crash/restart recovery)
+    const localState = ctrl.getState();
+    setStage1Completed(localState.stage1Completed);
+    setRequiresCorrectionReason(localState.requiresCorrectionReason);
+
+    void ctrl.startOrResumeSession().then((res) => {
+      setStage1Completed(res.stage1Completed);
+      setRequiresCorrectionReason(res.requiresCorrectionReason);
+    });
+
+    return () => {
+      ctrl.dispose();
+    };
+  }, [isOpen, shift?.id]);
+
   // 2. Draft Auto-Saving (without AM subtractions)
   useEffect(() => {
     if (!isOpen || !shift) return;
@@ -734,12 +832,45 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
           .filter((r: any) => isCashOut(r.type))
           .reduce((sum: number, r: any) => sum + (parseFloat(r.amount_lbp) || 0), 0);
 
+        const prevSupplierUsd = paymentsUsd;
+        const prevSupplierLbp = paymentsLbp;
+        const prevCashInUsd = cashInUsd;
+        const prevCashOutUsd = cashOutUsd;
+
         setPaymentsUsd(String(supplierUsd));
         setPaymentsLbp(String(supplierLbp));
         setCashInUsd(String(inUsd));
         setCashInLbp(String(inLbp));
         setCashOutUsd(String(outUsd));
         setCashOutLbp(String(outLbp));
+
+        if (stage1Completed && auditRef.current) {
+          const prevSupTotal = (Number(prevSupplierUsd) || 0) + (Number(prevSupplierLbp) || 0) / (rate || 90000);
+          const nextSupTotal = supplierUsd + supplierLbp / (rate || 90000);
+          if (Math.abs(nextSupTotal - prevSupTotal) > 0.005) {
+            setHasPostRevealCorrection(true);
+            auditRef.current.recordMeaningfulCorrection({
+              eventType: 'supplier_payment_changed',
+              fieldName: 'supplier_payments',
+              previousValue: `$${prevSupTotal.toFixed(2)}`,
+              newValue: `$${nextSupTotal.toFixed(2)}`,
+              financialImpactUsd: nextSupTotal - prevSupTotal,
+              discrepancyBeforeUsd: differenceUsd,
+              discrepancyAfterUsd: Number((differenceUsd + (nextSupTotal - prevSupTotal)).toFixed(2)),
+              reason: correctionReason || null,
+              metadata: { source: 'get_payments_refresh', records_count: records.length }
+            });
+          } else if (String(inUsd) !== prevCashInUsd || String(outUsd) !== prevCashOutUsd) {
+            auditRef.current.appendLocalEvent({
+              event_type: 'cash_movement_changed',
+              is_meaningful_correction: true,
+              field_name: 'daily_payments_cash_flow',
+              previous_value: `in:${prevCashInUsd},out:${prevCashOutUsd}`,
+              new_value: `in:${inUsd},out:${outUsd}`,
+              discrepancy_before_usd: differenceUsd
+            });
+          }
+        }
 
         // Auto-seed e-wallet if currently empty
         if (reconData?.tenders?.whish_usd && reconData.tenders.whish_usd > 0 && wallets.length > 0) {
@@ -790,8 +921,32 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     return Object.entries(lbpDenoms).reduce((sum, [bill, count]) => sum + Number(bill) * (count || 0), 0);
   };
   const applyDenomTotals = () => {
-    setActualUsd(String(calcDenomUsd()));
-    setActualLbp(String(calcDenomLbp()));
+    const newUsd = String(calcDenomUsd());
+    const newLbp = String(calcDenomLbp());
+    if (auditRef.current) {
+      if (newUsd !== actualUsd) {
+        auditRef.current.recordFieldInput('actualUsd', actualUsd, newUsd, 'denom_apply');
+      }
+      if (newLbp !== actualLbp) {
+        auditRef.current.recordFieldInput('actualLbp', actualLbp, newLbp, 'denom_apply');
+      }
+      if (stage1Completed && (newUsd !== actualUsd || newLbp !== actualLbp)) {
+        const deltaUsd = (Number(newUsd) - Number(actualUsd)) + (Number(newLbp) - Number(actualLbp)) / (rate || 90000);
+        setHasPostRevealCorrection(true);
+        auditRef.current.recordMeaningfulCorrection({
+          eventType: 'cash_declared_changed',
+          fieldName: 'actualCash_denomination',
+          previousValue: `$${actualUsd} / ${actualLbp} LBP`,
+          newValue: `$${newUsd} / ${newLbp} LBP`,
+          financialImpactUsd: deltaUsd,
+          discrepancyBeforeUsd: differenceUsd,
+          discrepancyAfterUsd: Number((differenceUsd + deltaUsd).toFixed(2)),
+          reason: correctionReason || null
+        });
+      }
+    }
+    setActualUsd(newUsd);
+    setActualLbp(newLbp);
     setShowDenomHelper(false);
   };
 
@@ -816,6 +971,8 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     totalCashOutUsd,
     totalCreditCardUsd,
     onCreditLbpInUsd,
+    totersUsdNum,
+    noknokUsdNum,
     totalOutflowsUsd,
     actualUsdNum,
     actualLbpNum,
@@ -860,13 +1017,17 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     const totalCreditCardUsd = creditCardUsdNum + creditCardLbpInUsd;
 
     const onCreditLbpInUsd = effCreditLbp / currentRate;
+    const totersUsdNum = n(totersUsd);
+    const noknokUsdNum = n(noknokUsd);
 
     const totalOutflowsUsd =
       totalPaymentsUsd +
       totalCashOutUsd +
       onCreditLbpInUsd +
       totalCreditCardUsd +
-      walletOutflowUsd;
+      walletOutflowUsd +
+      totersUsdNum +
+      noknokUsdNum;
 
     const expUsd = totalOpeningUsd + totalInflowsUsd - totalOutflowsUsd;
     const actualUsdNum = n(actualUsd);
@@ -892,6 +1053,8 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       totalCashOutUsd,
       totalCreditCardUsd,
       onCreditLbpInUsd,
+      totersUsdNum,
+      noknokUsdNum,
       totalOutflowsUsd,
       actualUsdNum,
       actualLbpNum,
@@ -903,7 +1066,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     salesLbp, openingUsd, openingLbp, cashInUsd, cashInLbp,
     paymentsUsd, paymentsLbp, cashOutUsd, cashOutLbp,
     onCreditLbp, creditCardUsd, creditCardLbp, walletInputs,
-    actualUsd, actualLbp, currentRate
+    totersUsd, noknokUsd, actualUsd, actualLbp, currentRate
   ]);
 
 
@@ -942,8 +1105,174 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     }
   };
 
+  // Commit any edited field as a meaningful financial correction during Stage 2
+  const commitFieldIfChanged = (fieldId: string, currentVal: string) => {
+    if (!stage1Completed || !auditRef.current || fieldId === 'managerPin') return;
+    const prevCommit = committedFieldsRef.current[fieldId];
+    if (!prevCommit) {
+      committedFieldsRef.current[fieldId] = { value: currentVal, discrepancyUsd: differenceUsd };
+      return;
+    }
+    if (prevCommit.value === currentVal) return;
+
+    const prevNum = Number(prevCommit.value) || 0;
+    const nextNum = Number(currentVal) || 0;
+    if (Math.abs(nextNum - prevNum) < 0.0001) {
+      committedFieldsRef.current[fieldId] = { value: currentVal, discrepancyUsd: differenceUsd };
+      return;
+    }
+
+    const isLbpField = fieldId.toLowerCase().includes('lbp') || fieldId.endsWith('_lbp');
+    const impactUsd = isLbpField ? (nextNum - prevNum) / currentRate : (nextNum - prevNum);
+    const eventType =
+      fieldId === 'actualUsd' || fieldId === 'actualLbp'
+        ? 'cash_declared_changed'
+        : fieldId === 'creditCardUsd' || fieldId === 'creditCardLbp'
+        ? 'credit_card_changed'
+        : 'cash_movement_changed';
+
+    setHasPostRevealCorrection(true);
+    auditRef.current.recordMeaningfulCorrection({
+      eventType,
+      fieldName: fieldId,
+      previousValue: prevCommit.value,
+      newValue: currentVal,
+      financialImpactUsd: impactUsd,
+      discrepancyBeforeUsd: prevCommit.discrepancyUsd,
+      discrepancyAfterUsd: differenceUsd,
+      reason: correctionReason
+        ? (correctionReasonDetail.trim() ? `${correctionReason}: ${correctionReasonDetail.trim()}` : correctionReason)
+        : null
+    });
+
+    committedFieldsRef.current[fieldId] = { value: currentVal, discrepancyUsd: differenceUsd };
+  };
+
+  const selectKeypadField = (nextFieldId: string) => {
+    const prevInfo = getActiveFieldInfo();
+    if (prevInfo.id !== nextFieldId) {
+      commitFieldIfChanged(prevInfo.id, String(prevInfo.value ?? ''));
+    }
+    setActiveKeypadField(nextFieldId);
+    // Snapshot baseline for the newly focused field if in Stage 2
+    if (stage1Completed && !committedFieldsRef.current[nextFieldId]) {
+      const lookup: Record<string, string> = {
+        actualUsd,
+        actualLbp,
+        openingUsd,
+        openingLbp,
+        dailySalesUsd: salesLbpInUsd > 0 ? salesLbpInUsd.toFixed(2).replace(/\.00$/, '') : '0',
+        dailySalesLbp: salesLbp || '0',
+        creditCardUsd,
+        creditCardLbp,
+        rate: rateInputStr
+      };
+      if (lookup[nextFieldId] !== undefined) {
+        committedFieldsRef.current[nextFieldId] = { value: lookup[nextFieldId], discrepancyUsd: differenceUsd };
+      }
+    }
+  };
+
+  // Stage 1 — Submit Immutable Initial Declaration before revealing Expected Cash & Discrepancy
+  const handleSubmitInitialDeclaration = async () => {
+    if (isSubmittingStage1 || stage1Completed) return;
+    setIsSubmittingStage1(true);
+    setErrorMessage(null);
+    try {
+      const activeWalletsArray = Object.entries(walletInputs)
+        .map(([walletId, w]: [string, any]) => ({
+          wallet_id: walletId,
+          amount_usd: n(w.amount_usd),
+          amount_lbp: n(w.amount_lbp)
+        }))
+        .filter(w => w.amount_usd > 0 || w.amount_lbp > 0);
+
+      if (!auditRef.current) {
+        setErrorMessage('Audit session not initialized. Please close and reopen.');
+        return;
+      }
+
+      const res = await auditRef.current.submitInitialDeclaration({
+        expectedCashUsd: expectedUsd,
+        expectedCashLbp: Math.round(expectedUsd * currentRate),
+        declaredCashUsd: n(actualUsd),
+        declaredCashLbp: n(actualLbp),
+        exchangeRate: currentRate,
+        openingUsd: n(openingUsd),
+        openingLbp: n(openingLbp),
+        salesLbp: n(salesLbp),
+        creditCardUsd: n(creditCardUsd),
+        creditCardLbp: n(creditCardLbp),
+        supplierPaymentsUsd: n(paymentsUsd),
+        supplierPaymentsLbp: n(paymentsLbp),
+        cashInUsd: n(cashInUsd),
+        cashInLbp: n(cashInLbp),
+        cashOutUsd: n(cashOutUsd),
+        cashOutLbp: n(cashOutLbp),
+        onCreditLbp: n(onCreditLbp),
+        walletsSnapshot: activeWalletsArray,
+        otherMovements: {
+          toters_usd: totersUsdNum,
+          toters_orders: totersOrders,
+          noknok_usd: noknokUsdNum,
+          noknok_orders: noknokOrders
+        }
+      });
+
+      if (!res.success) {
+        setErrorMessage(res.error || 'Could not record initial declaration. Please check your connection and try again.');
+        return;
+      }
+
+      // Baseline all fields at Stage 1 completion so Stage 2 tracks only meaningful post-reveal edits
+      committedFieldsRef.current = {
+        actualUsd: { value: actualUsd, discrepancyUsd: differenceUsd },
+        actualLbp: { value: actualLbp, discrepancyUsd: differenceUsd },
+        openingUsd: { value: openingUsd, discrepancyUsd: differenceUsd },
+        openingLbp: { value: openingLbp, discrepancyUsd: differenceUsd },
+        dailySalesLbp: { value: salesLbp || '0', discrepancyUsd: differenceUsd },
+        creditCardUsd: { value: creditCardUsd, discrepancyUsd: differenceUsd },
+        creditCardLbp: { value: creditCardLbp, discrepancyUsd: differenceUsd },
+        rate: { value: rateInputStr, discrepancyUsd: differenceUsd }
+      };
+
+      setStage1Completed(true);
+      setRequiresCorrectionReason(res.requiresCorrectionReason);
+    } finally {
+      setIsSubmittingStage1(false);
+    }
+  };
+
+  const handleCancelOrCloseModal = async () => {
+    if (auditRef.current) {
+      await auditRef.current.recordModalCancelledOrClosed(
+        stage1Completed
+          ? 'Cashier cancelled or closed shift-closing pop-up after discrepancy reveal'
+          : 'Cashier closed shift-closing pop-up before initial declaration'
+      );
+    }
+    onClose();
+  };
+
   const handleFinalizeClose = async () => {
     if (isFinalizing) return;
+
+    // Enforce Two-Stage closing: Stage 1 must be completed first
+    if (!stage1Completed) {
+      await handleSubmitInitialDeclaration();
+      return;
+    }
+
+    // Commit any active field edit before finalizing
+    const currentFieldInfo = getActiveFieldInfo();
+    commitFieldIfChanged(currentFieldInfo.id, String(currentFieldInfo.value ?? ''));
+
+    // Require correction reason if server activated retention and cashier modified values in Stage 2
+    if (requiresCorrectionReason && hasPostRevealCorrection && !correctionReason.trim()) {
+      setErrorMessage('Please select a reason for your reconciliation adjustment before closing the shift.');
+      return;
+    }
+
     setIsFinalizing(true);
 
     const isAmShift = String(s.shift || shiftType).toUpperCase() === 'AM';
@@ -973,9 +1302,13 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     setErrorMessage(null);
 
     try {
-      const fullNotes = varianceNotes
+      const combinedCorrectionNote = correctionReason
+        ? `[Adjustment: ${correctionReason}${correctionReasonDetail.trim() ? ` - ${correctionReasonDetail.trim()}` : ''}]`
+        : '';
+      const baseNotes = varianceNotes
         ? `[${varianceReason}] ${varianceNotes}`
         : varianceReason;
+      const fullNotes = [combinedCorrectionNote, baseNotes].filter(Boolean).join(' ');
 
       const activeWalletsArray = Object.entries(walletInputs)
         .map(([walletId, w]: [string, any]) => ({
@@ -989,40 +1322,50 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
         ? crypto.randomUUID()
         : 'close-' + Date.now();
 
-      const res = await closeShift({
-        shiftId: shift.id,
-        branchId,
-        externalBranchId,
+      // Single atomic Postgres transaction: finalizes audit snapshot/flags AND closes shift_cash
+      if (!auditRef.current) {
+        setErrorMessage('Audit session not initialized. Please close and reopen.');
+        setIsFinalizing(false);
+        return;
+      }
 
+      const res = await auditRef.current.closeShiftAtomically({
         closeOperationId: closeOpId,
-        actualUsd: n(actualUsd),
-        actualLbp: n(actualLbp),
         expectedCashUsd: expectedUsd,
         expectedCashLbp: Math.round(expectedUsd * currentRate),
-        varianceUsd: differenceUsd,
-        varianceLbp: Math.round(differenceUsd * currentRate),
-        differenceUsd: differenceUsd,
-        closedBy: cashierName,
-        approvedBy: managerName || null,
-        managerPinVerified: Boolean(managerName),
-        blindClosed: branchSettings.blind_cash_close_enabled,
-        closingNotes: differenceUsd !== 0 ? fullNotes : null,
+        declaredCashUsd: n(actualUsd),
+        declaredCashLbp: n(actualLbp),
+        exchangeRate: currentRate,
+        openingUsd: n(openingUsd),
+        openingLbp: n(openingLbp),
         salesLbp: n(salesLbp),
-        cashInUsd: n(cashInUsd),
-        cashInLbp: n(cashInLbp),
-        paymentsUsd: n(paymentsUsd),
-        paymentsLbp: n(paymentsLbp),
-        cashOutUsd: n(cashOutUsd),
-        cashOutLbp: n(cashOutLbp),
         creditCardUsd: n(creditCardUsd),
         creditCardLbp: n(creditCardLbp),
+        supplierPaymentsUsd: n(paymentsUsd),
+        supplierPaymentsLbp: n(paymentsLbp),
+        cashInUsd: n(cashInUsd),
+        cashInLbp: n(cashInLbp),
+        cashOutUsd: n(cashOutUsd),
+        cashOutLbp: n(cashOutLbp),
         onCreditLbp: n(onCreditLbp),
-        wallets: activeWalletsArray,
+        walletsSnapshot: activeWalletsArray,
+        otherMovements: {
+          toters_usd: totersUsdNum,
+          toters_orders: totersOrders,
+          noknok_usd: noknokUsdNum,
+          noknok_orders: noknokOrders
+        },
+        approvedBy: managerName || null,
+        managerPinVerified: Boolean(managerName),
+        blindClosed: true,
+        closingNotes: differenceUsd !== 0 || fullNotes ? fullNotes : null,
         tenderSummary: reconData?.tenders || {},
         kpiSummary: {
           ordersCount: reconData?.ordersCount || 0,
           grossSales: reconData?.grossSales || 0,
           totalDiscounts: reconData?.totalDiscounts || 0,
+          aggregatorDiscounts: reconData?.aggregatorDiscounts || 0,
+          otherDiscounts: reconData?.otherDiscounts || 0,
           totalRefunds: reconData?.totalRefunds || 0,
           netSales: reconData?.netSales || 0,
           avgTicket: reconData?.avgTicket || 0,
@@ -1033,9 +1376,20 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       });
 
       if (!res.success || !res.shift) {
-        setErrorMessage(res.error || 'Failed to close shift in database');
+        setErrorMessage(res.error || 'Failed to close shift atomically in database');
         setIsFinalizing(false);
         return;
+      }
+
+      if (activeWalletsArray.length > 0) {
+        await saveShiftCashWallets(
+          activeWalletsArray.map((w) => ({
+            shift_cash_id: shift.id,
+            wallet_id: w.wallet_id,
+            amount_usd: w.amount_usd,
+            amount_lbp: w.amount_lbp
+          }))
+        );
       }
 
       // Clear draft on successful close
@@ -1267,26 +1621,33 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
 
     if (key === 'CLR') {
       info.setValue('0');
+      if (!info.isPin) auditRef.current?.recordFieldInput(info.id, val, '0', 'clear');
       return;
     }
     if (key === 'DEL') {
       const nextVal = val.slice(0, -1);
-      info.setValue(nextVal === '' ? '0' : nextVal);
+      const resolved = nextVal === '' ? '0' : nextVal;
+      info.setValue(resolved);
+      if (!info.isPin) auditRef.current?.recordFieldInput(info.id, val, resolved, 'delete');
       return;
     }
     if (key === 'NEXT') {
-      setActiveKeypadField(info.next);
+      selectKeypadField(info.next);
       return;
     }
     if (key === '.') {
       if (!info.allowDecimal) return;
       if (val.includes('.')) return;
-      info.setValue((val === '0' || val === '' ? '0' : val) + '.');
+      const resolved = (val === '0' || val === '' ? '0' : val) + '.';
+      info.setValue(resolved);
+      if (!info.isPin) auditRef.current?.recordFieldInput(info.id, val, resolved, 'digit');
       return;
     }
     if (key === '00') {
       if (val === '0' || val === '') return;
-      info.setValue(val + '00');
+      const resolved = val + '00';
+      info.setValue(resolved);
+      if (!info.isPin) auditRef.current?.recordFieldInput(info.id, val, resolved, 'digit');
       return;
     }
     // Digits 0-9
@@ -1295,19 +1656,20 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       info.setValue(val + key);
       return;
     }
-    if (val === '0' || val === '') {
-      info.setValue(key);
-    } else {
-      info.setValue(val + key);
-    }
+    const resolved = (val === '0' || val === '') ? key : val + key;
+    info.setValue(resolved);
+    auditRef.current?.recordFieldInput(info.id, val, resolved, 'digit');
   };
 
   const handleQuickAdd = (num: number) => {
     const info = getActiveFieldInfo();
     if (info.isPin) return;
+    const prevVal = String(info.value ?? '0');
     const current = Number(info.value) || 0;
     const next = current + num;
-    info.setValue(info.allowDecimal ? next.toFixed(2).replace(/\.00$/, '') : String(Math.round(next)));
+    const resolved = info.allowDecimal ? next.toFixed(2).replace(/\.00$/, '') : String(Math.round(next));
+    info.setValue(resolved);
+    auditRef.current?.recordFieldInput(info.id, prevVal, resolved, 'quick_add');
   };
 
   // Helper to render touch-tappable data entry field (No virtual OS keyboard!)
@@ -1316,7 +1678,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     const hasValue = value && value !== '0';
     return (
       <div
-        onClick={() => setActiveKeypadField(fieldKey)}
+        onClick={() => selectKeypadField(fieldKey)}
         className={`p-2 rounded-xl border transition cursor-pointer select-none flex items-center justify-between min-h-[42px] ${
           isActive
             ? 'bg-emerald-50/80 border-[#1e5c4f] ring-2 ring-[#1e5c4f] shadow-xs'
@@ -1666,7 +2028,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
             {/* Close Modal Button */}
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCancelOrCloseModal}
               className="w-8 h-8 rounded-lg bg-white hover:bg-slate-100 text-slate-500 hover:text-slate-800 border border-slate-300 flex items-center justify-center transition cursor-pointer shadow-2xs"
               title="Close modal"
             >
@@ -1705,7 +2067,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 shrink-0">
               {/* CARD 1: ACTUAL USD (TAPPABLE -> KEYPAD) */}
               <div
-                onClick={() => setActiveKeypadField('actualUsd')}
+                onClick={() => selectKeypadField('actualUsd')}
                 className={`p-3 rounded-2xl border-2 transition cursor-pointer select-none flex flex-col justify-between min-h-[92px] ${
                   activeKeypadField === 'actualUsd'
                     ? 'bg-emerald-50/90 border-[#1e5c4f] ring-2 ring-[#1e5c4f] shadow-md'
@@ -1734,7 +2096,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
 
               {/* CARD 2: ACTUAL LBP (TAPPABLE -> KEYPAD) */}
               <div
-                onClick={() => setActiveKeypadField('actualLbp')}
+                onClick={() => selectKeypadField('actualLbp')}
                 className={`p-3 rounded-2xl border-2 transition cursor-pointer select-none flex flex-col justify-between min-h-[92px] ${
                   activeKeypadField === 'actualLbp'
                     ? 'bg-emerald-50/90 border-[#1e5c4f] ring-2 ring-[#1e5c4f] shadow-md'
@@ -1761,25 +2123,34 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
                 </div>
               </div>
 
-              {/* CARD 3: EXPECTED IN DRAWER */}
+              {/* CARD 3: EXPECTED IN DRAWER (Hidden in Stage 1 until Initial Declaration is saved) */}
               <div className="p-3 rounded-2xl border border-slate-200 bg-white shadow-2xs flex flex-col justify-between min-h-[92px] select-none">
                 <div className="flex items-center justify-between text-xs font-bold text-slate-500 uppercase tracking-wider">
                   <span>Expected in Drawer</span>
-                  <span className="text-[10px] text-slate-400 font-sans">Formula</span>
+                  <span className="text-[10px] text-slate-400 font-sans">{stage1Completed ? 'Formula' : 'Stage 1 Blind'}</span>
                 </div>
-                <div>
-                  <div className="text-2xl sm:text-3xl font-black font-mono text-slate-900 tracking-tight">
-                    ${expectedUsd.toFixed(2)}
+                {stage1Completed ? (
+                  <div>
+                    <div className="text-2xl sm:text-3xl font-black font-mono text-slate-900 tracking-tight">
+                      ${expectedUsd.toFixed(2)}
+                    </div>
+                    <div className="text-xs text-slate-500 font-mono font-medium truncate mt-0.5">
+                      ≈ {Math.round(expectedUsd * currentRate).toLocaleString()} L.L.
+                    </div>
                   </div>
-                  <div className="text-xs text-slate-500 font-mono font-medium truncate mt-0.5">
-                    ≈ {Math.round(expectedUsd * currentRate).toLocaleString()} L.L.
+                ) : (
+                  <div className="flex items-center gap-2 text-slate-400 mt-1">
+                    <Lock size={16} className="shrink-0" />
+                    <span className="text-xs font-bold leading-snug">Submit initial declaration to reveal expected balance</span>
                   </div>
-                </div>
+                )}
               </div>
 
-              {/* CARD 4: CASH VARIANCE */}
+              {/* CARD 4: CASH VARIANCE (Hidden in Stage 1 until Initial Declaration is saved) */}
               <div className={`p-3 rounded-2xl border-2 shadow-2xs flex flex-col justify-between min-h-[92px] select-none ${
-                differenceUsd === 0
+                !stage1Completed
+                  ? 'bg-slate-50 border-slate-200 text-slate-500'
+                  : differenceUsd === 0
                   ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
                   : differenceUsd > 0
                   ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
@@ -1788,30 +2159,70 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-black uppercase tracking-wider">Variance</span>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                    differenceUsd === 0
+                    !stage1Completed
+                      ? 'bg-slate-200 text-slate-600'
+                      : differenceUsd === 0
                       ? 'bg-emerald-200 text-emerald-900'
                       : differenceUsd > 0
                       ? 'bg-emerald-200 text-emerald-900'
                       : 'bg-rose-200 text-rose-900'
                   }`}>
-                    {differenceUsd === 0 ? '✓ Balanced' : differenceUsd > 0 ? 'Surplus' : 'Shortage'}
+                    {!stage1Completed ? 'Pending' : differenceUsd === 0 ? '✓ Balanced' : differenceUsd > 0 ? 'Surplus' : 'Shortage'}
                   </span>
                 </div>
-                <div>
-                  <div className={`text-2xl sm:text-3xl font-black font-mono tracking-tight ${
-                    differenceUsd === 0 ? 'text-emerald-700' : differenceUsd > 0 ? 'text-emerald-700' : 'text-rose-700'
-                  }`}>
-                    {differenceUsd >= 0 ? '+' : ''}${differenceUsd.toFixed(2)}
+                {stage1Completed ? (
+                  <div>
+                    <div className={`text-2xl sm:text-3xl font-black font-mono tracking-tight ${
+                      differenceUsd === 0 ? 'text-emerald-700' : differenceUsd > 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }`}>
+                      {differenceUsd >= 0 ? '+' : ''}${differenceUsd.toFixed(2)}
+                    </div>
+                    <div className="text-xs font-mono font-medium opacity-80 truncate mt-0.5">
+                      {differenceUsd >= 0 ? '+' : ''}{Math.round(differenceUsd * currentRate).toLocaleString()} L.L.
+                    </div>
                   </div>
-                  <div className="text-xs font-mono font-medium opacity-80 truncate mt-0.5">
-                    {differenceUsd >= 0 ? '+' : ''}{Math.round(differenceUsd * currentRate).toLocaleString()} L.L.
+                ) : (
+                  <div className="flex items-center gap-2 text-slate-400 mt-1">
+                    <Lock size={16} className="shrink-0" />
+                    <span className="text-xs font-bold leading-snug">Calculated after initial count</span>
                   </div>
-                </div>
+                )}
               </div>
             </div>
 
-            {/* 2. MANAGER AUTHORIZATION STRIP (IF VARIANCE EXCEEDS THRESHOLD, shrink-0) */}
-            {varianceCheck.requiresManagerApproval && (
+            {/* 1.b. STAGE 2 RECONCILIATION CORRECTION REASON (Required when cashier modifies values after reveal) */}
+            {stage1Completed && requiresCorrectionReason && hasPostRevealCorrection && (
+              <div className="px-3.5 py-2 bg-blue-50 border border-blue-200 rounded-2xl flex items-center justify-between gap-3 shrink-0 shadow-2xs">
+                <span className="text-xs font-black text-blue-900 shrink-0">
+                  Adjustment Reason <span className="text-rose-600">*</span>
+                </span>
+                <div className="flex items-center gap-2 flex-1 justify-end">
+                  <select
+                    value={correctionReason}
+                    onChange={(e) => setCorrectionReason(e.target.value)}
+                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 text-xs font-bold outline-none shadow-2xs max-w-[220px]"
+                  >
+                    <option value="">Select reason for adjustment...</option>
+                    <option value="Recounted drawer cash">Recounted drawer cash</option>
+                    <option value="Found misplaced bills/coins">Found misplaced bills/coins</option>
+                    <option value="Credit card batch mismatch">Credit card batch mismatch</option>
+                    <option value="Supplier invoice/payment updated">Supplier invoice/payment updated</option>
+                    <option value="E-wallet / delivery tender corrected">E-wallet / delivery tender corrected</option>
+                    <option value="Other operational correction">Other operational correction</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={correctionReasonDetail}
+                    onChange={(e) => setCorrectionReasonDetail(e.target.value)}
+                    placeholder="Optional details..."
+                    className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 text-xs font-medium outline-none w-44"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 2. MANAGER AUTHORIZATION STRIP (IF STAGE 2 AND VARIANCE EXCEEDS THRESHOLD, shrink-0) */}
+            {stage1Completed && varianceCheck.requiresManagerApproval && (
               <div className="px-3.5 py-2.5 bg-amber-50 border-2 border-amber-300 rounded-2xl flex items-center justify-between gap-3 shrink-0 shadow-2xs">
                 <div className="flex items-center gap-2 text-amber-900 font-black text-xs shrink-0">
                   <ShieldCheck size={16} className="text-amber-700" />
@@ -1925,7 +2336,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 flex-1 pt-1.5 overflow-hidden">
+                <div className="grid grid-cols-2 gap-2 flex-1 pt-1.5 overflow-y-auto pr-0.5">
                   {/* DAILY SALES (USD & LBP, TAP-EDITABLE VIA KEYPAD & AUTO-SEEDED FROM ORDERS) */}
                   {renderTouchField(
                     'dailySalesUsd',
@@ -1946,15 +2357,25 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
                   {renderTouchField('creditCardUsd', 'Credit Card USD', creditCardUsd, '$')}
                   {renderTouchField('creditCardLbp', 'Credit Card LBP', creditCardLbp, 'LBP')}
 
+                  {/* NON-CASH AGGREGATOR DEDUCTIONS (TOTERS & NOKNOK — EACH SEPARATE) */}
+                  {renderReadOnlyField('Toters', totersUsdNum, '$', totersOrders > 0 ? `${totersOrders} ord • Deducted` : 'Aggregator')}
+                  {renderReadOnlyField('NokNok', noknokUsdNum, '$', noknokOrders > 0 ? `${noknokOrders} ord • Deducted` : 'Aggregator')}
+
                   {/* ON CREDIT / RECEIVABLES */}
                   {renderReadOnlyField('On Credit USD', onCreditLbpInUsd, '$', 'Receivable', 'col-span-2')}
 
-                  {/* EQUATION FORMULA SUMMARY WITH DAILY SALES EXPLICITLY INCLUDED */}
+                  {/* EQUATION FORMULA SUMMARY (Expected balance hidden in Stage 1) */}
                   <div className="col-span-2 p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs font-mono text-slate-700">
                     <span className="font-sans font-bold text-slate-500 text-[11px]">Equation:</span>
-                    <span className="font-bold truncate">
-                      Float (${totalOpeningUsd.toFixed(0)}) + Sales (${salesLbpInUsd.toFixed(0)}) + In (${totalCashInUsd.toFixed(0)}) - Out (${totalOutflowsUsd.toFixed(0)}) = <strong className="text-slate-900">${expectedUsd.toFixed(2)}</strong>
-                    </span>
+                    {stage1Completed ? (
+                      <span className="font-bold truncate">
+                        Float (${totalOpeningUsd.toFixed(0)}) + Sales (${salesLbpInUsd.toFixed(0)}) + In (${totalCashInUsd.toFixed(0)}) - Out (${totalOutflowsUsd.toFixed(0)}) = <strong className="text-slate-900">${expectedUsd.toFixed(2)}</strong>
+                      </span>
+                    ) : (
+                      <span className="font-sans font-bold text-slate-400 truncate">
+                        Expected cash balance is hidden until initial declaration is submitted
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2128,7 +2549,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
           <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleCancelOrCloseModal}
               className="h-9 px-4 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-xl border border-slate-300 shadow-2xs transition cursor-pointer"
             >
               Cancel
@@ -2180,22 +2601,41 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
               </span>
             ) : null}
 
-            <button
-              type="button"
-              disabled={isFinalizing || (shiftType === 'PM' && (checkingPreparation || Boolean(preparingCheckError) || pmBlockedByOpenEntities)) || (varianceCheck.requiresManagerApproval && !managerName)}
-              onClick={handleFinalizeClose}
-              title={
-                pmBlockedByOpenEntities
-                  ? 'All open tables and unscheduled orders must be closed at night. Scheduled orders may remain open.'
-                  : varianceCheck.requiresManagerApproval && !managerName
-                  ? 'Manager authorization PIN required'
-                  : undefined
-              }
-              className="h-9 px-6 bg-[#1e5c4f] hover:bg-[#16473D] text-white font-black text-xs sm:text-sm rounded-xl shadow-xs transition flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer active:scale-95"
-            >
-              {isFinalizing ? <RefreshCw size={14} className="animate-spin" /> : <Check size={14} />}
-              <span>{isFinalizing ? 'Closing Shift...' : 'Submit & Close Shift'}</span>
-            </button>
+            {!stage1Completed ? (
+              <button
+                type="button"
+                disabled={isSubmittingStage1 || loadingRecon || (shiftType === 'PM' && (checkingPreparation || Boolean(preparingCheckError) || pmBlockedByOpenEntities))}
+                onClick={handleSubmitInitialDeclaration}
+                className="h-9 px-6 bg-[#1e5c4f] hover:bg-[#16473D] text-white font-black text-xs sm:text-sm rounded-xl shadow-xs transition flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer active:scale-95"
+              >
+                {isSubmittingStage1 ? <RefreshCw size={14} className="animate-spin" /> : <Check size={14} />}
+                <span>{isSubmittingStage1 ? 'Recording Declaration...' : 'Submit Initial Declaration'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  isFinalizing ||
+                  (shiftType === 'PM' && (checkingPreparation || Boolean(preparingCheckError) || pmBlockedByOpenEntities)) ||
+                  (varianceCheck.requiresManagerApproval && !managerName) ||
+                  (requiresCorrectionReason && hasPostRevealCorrection && !correctionReason.trim())
+                }
+                onClick={handleFinalizeClose}
+                title={
+                  pmBlockedByOpenEntities
+                    ? 'All open tables and unscheduled orders must be closed at night. Scheduled orders may remain open.'
+                    : varianceCheck.requiresManagerApproval && !managerName
+                    ? 'Manager authorization PIN required'
+                    : requiresCorrectionReason && hasPostRevealCorrection && !correctionReason.trim()
+                    ? 'Please select a reason for your reconciliation adjustment'
+                    : undefined
+                }
+                className="h-9 px-6 bg-[#1e5c4f] hover:bg-[#16473D] text-white font-black text-xs sm:text-sm rounded-xl shadow-xs transition flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer active:scale-95"
+              >
+                {isFinalizing ? <RefreshCw size={14} className="animate-spin" /> : <Check size={14} />}
+                <span>{isFinalizing ? 'Closing Shift...' : 'Submit & Close Shift'}</span>
+              </button>
+            )}
           </div>
         </div>
 

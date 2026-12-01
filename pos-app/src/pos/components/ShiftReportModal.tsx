@@ -100,8 +100,12 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
                 <span className="text-slate-900 font-bold">${reconciliation.grossSales.toFixed(2)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-600">Discounts ({reconciliation.discountedOrdersCount} ord):</span>
-                <span className="text-rose-700 font-bold">-${reconciliation.totalDiscounts.toFixed(2)}</span>
+                <span className="text-slate-600">Toters + NokNok Discounts:</span>
+                <span className="text-rose-700 font-bold">-${Number(reconciliation.aggregatorDiscounts || 0).toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Other Discounts:</span>
+                <span className="text-rose-700 font-bold">-${Number(reconciliation.otherDiscounts ?? reconciliation.totalDiscounts ?? 0).toFixed(2)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-600">Refunds:</span>

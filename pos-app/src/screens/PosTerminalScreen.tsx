@@ -1491,6 +1491,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     localStorage.removeItem('pos_current_cashier');
     localStorage.setItem('flow_pos_locked', 'true');
     setActiveCashier(null);
+    setIsOpenShiftModalOpen(false);
     setIsPinLockOpen(true);
     window.dispatchEvent(new Event('flow:pos_lock'));
   };
@@ -3944,6 +3945,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         order_type: "dine_in",
         items: parsedItems,
         subtotal_amount: parseFloat(ord?.subtotal_amount || computedSubtotal || subtotal || 0),
+        delivery_fee: parseFloat(ord?.delivery_fee || ord?.deliveryFee || 0),
         discount_amount: parseFloat(ord?.discount_amount || discountAmount || 0),
         is_vat_subscribed: isVatSubscribed,
         vat_rate: isVatSubscribed ? vatRate : 0,
@@ -4002,18 +4004,24 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     }
     try {
       const orderId = activeTableContext?.orderId || editingOrderId;
-      const tableCode = activeTableContext?.tableCode || "Table";
+      const isDineInBill = Boolean(activeTableContext);
+      const tableCode = activeTableContext?.tableCode;
       const waiter = activeTableContext?.waiterName || activeCashier?.name || user?.name || "Staff";
+      const billDeliveryFee = (!isDineInBill && String(orderType || '').toLowerCase() === 'delivery') ? (Number(deliveryFee) || 0) : 0;
 
       const preCheckPayload = {
         isPreCheck: true,
         title: "GUEST CHECK / BILL — NOT PAID",
-        id: orderId || `Table-${tableCode}`,
+        id: orderId || (tableCode ? `Table-${tableCode}` : `Order-${Date.now()}`),
         table_code: tableCode,
+        table_label: tableCode,
         guest_count: activeTableContext?.guestCount || 1,
         waiter_name: waiter,
-        order_source: "Dine In",
-        order_type: "dine_in",
+        order_source: isDineInBill ? "Dine In" : (selectedChannel || "POS"),
+        order_type: isDineInBill ? "dine_in" : (orderType || "pickup"),
+        customer_name: isDineInBill ? `Table ${tableCode}` : (customerName || ""),
+        customer_phone: !isDineInBill ? (customerPhone || "") : "",
+        delivery_address: !isDineInBill ? (deliveryAddress || "") : "",
         items: ticketItems.map((it: any) => {
           const allCusts = it.selectedCustomizations || [];
           // On customer guest check / bill, strictly omit zero-value modifiers (choices, removals, free add-ons)
@@ -4032,6 +4040,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
           };
         }),
         subtotal_amount: subtotal,
+        delivery_fee: billDeliveryFee,
         discount_amount: discountAmount,
         is_vat_subscribed: isVatSubscribed,
         vat_rate: isVatSubscribed ? vatRate : 0,
@@ -4231,6 +4240,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       subtotal,
       deliveryFee: 0,
       discountAmount,
+      discountLabel: discountAmount > 0 ? discountLabel : null,
       total,
       items: ticketItems.map((item) => ({
         line_item_id: item.line_item_id,
@@ -4552,6 +4562,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         subtotal,
         deliveryFee: (!isDineIn && orderType === "delivery") ? (Number(deliveryFee) || 0) : 0,
         discountAmount,
+        discountLabel: discountAmount > 0 ? discountLabel : null,
         is_vat_subscribed: isVatSubscribed,
         vat_rate: isVatSubscribed ? vatRate : 0,
         vat_amount: vatAmount,
@@ -4881,6 +4892,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       subtotal,
       deliveryFee: (!isDineIn && orderType === "delivery") ? (Number(deliveryFee) || 0) : 0,
       discountAmount,
+      discountLabel: discountAmount > 0 ? discountLabel : null,
       is_vat_subscribed: isVatSubscribed,
       vat_rate: isVatSubscribed ? vatRate : 0,
       vat_amount: vatAmount,
@@ -5011,7 +5023,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       scheduled_time_display: scheduledOrderTime ? formatScheduledTimeDisplay(scheduledOrderDate, scheduledOrderTime) : null,
       scheduled_notes: scheduledOrderNote || null,
       subtotal_amount: subtotal,
-      delivery_fee: (!isDineIn && orderType === "delivery") ? (Number(deliveryFee) || 0) : 0,
+      delivery_fee: (!isDineIn && String(orderType || "").toLowerCase() === "delivery") ? (Number(deliveryFee) || 0) : 0,
       discount_amount: discountAmount,
       discount_label: discountAmount > 0 ? discountLabel : null,
       is_vat_subscribed: isVatSubscribed,
@@ -5352,9 +5364,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       customer_name: order.customer_name || "",
       customer_phone: order.customer_phone || "",
       delivery_address: order.delivery_address || "",
-      subtotal_amount: order.subtotal_amount || 0,
-      delivery_fee: order.delivery_fee || 0,
-      discount_amount: order.discount_amount || 0,
+      subtotal_amount: order.subtotal_amount || order.subtotal || 0,
+      delivery_fee: Number(order.delivery_fee ?? order.deliveryFee ?? 0) || 0,
+      discount_amount: order.discount_amount || order.discountAmount || 0,
       vat_amount: order.vat_amount || 0,
       total_amount: order.total_amount || 0,
       printRequestId: `reprint_${Date.now()}`,
@@ -5452,21 +5464,32 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       className="flex flex-col bg-[#F5F6F4] text-[#242B28] font-sans overflow-hidden select-none w-full"
     >
       {!isShiftOpen && (
-        <div className="bg-rose-950 border-b border-rose-500/50 px-4 py-2 flex items-center justify-between z-30 flex-shrink-0 animate-pulse text-white">
-          <div className="flex items-center gap-2">
-            <span className="text-base">🔒</span>
-            <span className="text-xs font-black text-rose-200 tracking-wide uppercase">
+        <div className="bg-rose-950 border-b border-rose-500/50 px-4 py-2 flex items-center justify-between gap-2 z-30 flex-shrink-0 text-white">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-base shrink-0">🔒</span>
+            <span className="text-xs font-black text-rose-200 tracking-wide uppercase truncate">
               Shift is Closed — POS ordering, billing, and invoicing are disabled.
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setIsOpenShiftModalOpen(true)}
-            className="px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-black shadow transition active:scale-95 cursor-pointer flex items-center gap-1.5"
-          >
-            <span>🔑</span>
-            <span>Open Shift</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsSecurityModalOpen(true)}
+              className="px-3 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-400/50 rounded-lg text-xs font-black shadow transition active:scale-95 cursor-pointer flex items-center gap-1.5"
+              title="Switch user or log out"
+            >
+              <span>👤</span>
+              <span>Switch User / Log Out</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsOpenShiftModalOpen(true)}
+              className="px-3 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-black shadow transition active:scale-95 cursor-pointer flex items-center gap-1.5"
+            >
+              <span>🔑</span>
+              <span>Open Shift</span>
+            </button>
+          </div>
         </div>
       )}
       {/* UNIFIED TOP POS HEADER: EXACT SAME ACROSS SELL, TABLES, AND ORDERS */}
@@ -5664,6 +5687,15 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                     {heldOrders.length}
                   </span>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsSecurityModalOpen(true)}
+                className="px-1.5 sm:px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-xl text-xs font-black transition flex items-center gap-1 border border-amber-300 cursor-pointer shadow-xs active:scale-95"
+                title={`Switch Staff or Log Out (${activeCashier?.name || user?.name || 'User'})`}
+              >
+                <span>👤</span>
+                <span className="hidden xl:inline max-w-[90px] truncate">{activeCashier?.name || user?.name || 'User'}</span>
               </button>
               <FullscreenToggleButton
                 compact
@@ -6103,19 +6135,38 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
           <div className="flex-1 flex flex-col overflow-hidden min-h-0 relative">
             {/* SHIFT CLOSED OVERLAY — blocks all sell actions when no active shift */}
             {!isShiftOpen && (
-              <div className="absolute inset-0 z-30 bg-[#0C0F17]/90 backdrop-blur-sm flex flex-col items-center justify-center gap-5 select-none">
+              <div className="absolute inset-0 z-30 bg-[#0C0F17]/90 backdrop-blur-sm flex flex-col items-center justify-center gap-5 select-none p-4">
                 <div className="text-6xl">🔒</div>
                 <div className="text-center space-y-1">
                   <p className="text-xl font-black text-white">Shift is Closed</p>
                   <p className="text-sm text-gray-400">Open a shift to start selling</p>
+                  <p className="text-xs text-gray-400 pt-1">
+                    Signed in as <span className="text-white font-bold">{activeCashier?.name || user?.name || 'Staff'}</span>
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setIsOpenShiftModalOpen(true)}
-                  className="px-8 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm rounded-xl shadow-lg shadow-emerald-950/60 transition active:scale-95 cursor-pointer"
-                >
-                  ▶ Open Shift
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsOpenShiftModalOpen(true)}
+                    className="px-8 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm rounded-xl shadow-lg shadow-emerald-950/60 transition active:scale-95 cursor-pointer"
+                  >
+                    ▶ Open Shift
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleQuickLock}
+                    className="px-5 py-3 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/50 font-black text-sm rounded-xl shadow-lg transition active:scale-95 cursor-pointer"
+                  >
+                    🔄 Switch User
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTerminalLogout}
+                    className="px-5 py-3 bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-400/50 font-black text-sm rounded-xl shadow-lg transition active:scale-95 cursor-pointer"
+                  >
+                    🚪 Log Out
+                  </button>
+                </div>
               </div>
             )}
             {/* MAIN WORKSPACE: MATRIX ON LEFT & CART ON RIGHT */}
@@ -8684,6 +8735,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         prefillUsd={shiftEligibility.prefillUsd}
         prefillLbp={shiftEligibility.prefillLbp}
         prefillSource={shiftEligibility.prefillSource}
+        onSwitchUser={() => {
+          setIsOpenShiftModalOpen(false);
+          setIsSecurityModalOpen(true);
+        }}
       />
 
 
@@ -8702,13 +8757,22 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
           locationKey={commerceBranchLink?.location_key || "cloud-kitchen"}
           terminalId={(auditShiftTarget || activeShift)?.terminal_id || persistentTerminalId}
           cashierName={activeCashier?.name || user?.name || "Cashier"}
+          cashierId={activeCashier?.id || user?.id}
           onHoldShift={auditShiftTarget ? undefined : handleHoldShift}
           onShiftClosed={async (closedShift, recon) => {
+            const wasAuditTarget = Boolean(auditShiftTarget);
             setLastClosedShift(closedShift);
             setShiftReportData(recon);
             setReportModalMode('CLOSE');
-            setIsShiftReportModalOpen(true);
             setAuditShiftTarget(null);
+            if (!wasAuditTarget) {
+              setHasPromptedShiftClosed(true);
+              setIsCloseShiftModalOpen(false);
+              setIsOpenShiftModalOpen(false);
+              await handleTerminalLogout();
+              return;
+            }
+            setIsShiftReportModalOpen(true);
             await checkShift();
             await refreshHeldShifts();
             setHasPromptedShiftClosed(false);
@@ -8750,6 +8814,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         <DailyBranchControlScreen
           branchIdentifier={commerceBranchLink?.flow_branch_id || commerceBranchLink?.flow_branch_name || user?.branch || "Cloud Kitchen"}
           branchName={commerceBranchLink?.flow_branch_name || user?.branch || "Cloud Kitchen"}
+          conceptId={workspaceState.activeConcept.id}
+          conceptName={workspaceState.activeConcept.name}
           onClose={() => setIsDailyControlOpen(false)}
           onSelectShiftReport={async (selectedShift) => {
             const aliases = await getDrawerTerminalAliases(selectedShift.branch_id || currentBranchId, selectedShift.terminal_id || persistentTerminalId);
@@ -9310,7 +9376,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
       {/* SECURITY / LOGOUT MODAL */}
       {isSecurityModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-sm p-6 space-y-4 text-slate-900 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-black text-base text-slate-900 flex items-center gap-2">
@@ -9350,7 +9416,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 <span className="text-2xl p-2 rounded-xl bg-amber-100 text-amber-900 border border-amber-200">🔄</span>
                 <div>
                   <div className="font-black text-sm text-slate-900">Switch Staff / Change User</div>
-                  <div className="text-[11px] text-slate-600">Lock terminal to enter another staff PIN (Shift stays open)</div>
+                  <div className="text-[11px] text-slate-600">
+                    {isShiftOpen ? 'Lock terminal to enter another staff PIN (Shift stays open)' : 'Lock terminal to enter another staff PIN'}
+                  </div>
                 </div>
               </button>
 
@@ -9365,7 +9433,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 <span className="text-2xl p-2 rounded-xl bg-rose-100 text-rose-900 border border-rose-200">🚪</span>
                 <div>
                   <div className="font-black text-sm text-rose-950">Log Out Completely</div>
-                  <div className="text-[11px] text-rose-700">Exit POS and return to login screen (Shift stays open)</div>
+                  <div className="text-[11px] text-rose-700">
+                    {isShiftOpen ? 'Exit POS and return to login screen (Shift stays open)' : 'Exit POS and return to login screen'}
+                  </div>
                 </div>
               </button>
             </div>
@@ -9422,6 +9492,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
           }}
           onCloseShift={async (params) => {
             const res = await handleCloseShift(params);
+            setHasPromptedShiftClosed(true);
+            setIsConceptCashModalOpen(false);
+            setIsOpenShiftModalOpen(false);
+            await handleTerminalLogout();
             return { success: !!res };
           }}
           onTriggerHandoverOrder={(order) => {
