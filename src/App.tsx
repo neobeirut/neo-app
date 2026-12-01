@@ -180,6 +180,7 @@ function isSectionEnabledForUser(user: any, key: string) {
           { to: '/86', label: '86 Missing Items', icon: <AlertTriangle size={18} />, visible: canAccess('missing_items', permissions?.can_view_86 !== false || permissions?.can_manage_86 !== false), key: 'missing_items' },
           { to: '/orders', label: 'Branch Orders', icon: <ShoppingBag size={18} />, visible: canAccess('orders', permissions?.can_create_orders !== false || permissions?.can_receive_orders !== false), key: 'orders' },
           { to: '/client-orders', label: 'Client Orders', icon: <Briefcase size={18} />, visible: canAccess('client_orders', !!permissions?.can_view_client_orders), key: 'client_orders' },
+          { to: '/client-orders/reports', label: 'Client Orders Reports', icon: <FileText size={18} />, visible: canAccess('client_orders', !!permissions?.can_view_client_orders), key: 'client_orders' },
           { to: '/reservations', label: 'Table Reservations', icon: <Calendar size={18} />, visible: canAccess('reservations', !!permissions?.can_manage_reservations), key: 'reservations' },
           { to: '/voids', label: 'Void Receipts', icon: <Receipt size={18} />, visible: canAccess('voids', !!permissions?.can_view_voids), key: 'voids' },
           { to: '/pos/invoice-generator', label: 'Invoice Generator', icon: <Receipt size={18} />, key: 'pos_invoice_generator', visible: isSuperAdmin },
@@ -193,6 +194,7 @@ function isSectionEnabledForUser(user: any, key: string) {
         items: [
           { to: '/crm/products', label: 'Menu Products & Modifiers', icon: <ShoppingBag size={18} />, key: 'crm_products', activePaths: ['/crm/products', '/crm/modifiers'] },
           { to: '/menu', label: 'Recipe Costing (BOM)', icon: <ChefHat size={18} />, visible: canAccess('menu', permissions?.can_view_menu_manual !== false), key: 'menu' },
+          { to: '/reports/recipes', label: 'Item Recipes Report', icon: <FileSpreadsheet size={18} />, key: 'reports_recipes' },
           { to: '/production-recipes', label: 'Production Recipes', icon: <ChefHat size={18} />, visible: canAccess('menu', permissions?.can_view_menu_manual !== false), key: 'menu' },
           { to: '/daily-production', label: 'Daily Production Batches', icon: <Flame size={18} />, visible: canAccess('menu', permissions?.can_view_menu_manual !== false), key: 'daily_production' },
           { to: '/menu-profitability', label: 'Menu Profitability', icon: <BarChart3 size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports || permissions?.can_view_menu_manual !== false), key: 'menu_profitability' },
@@ -236,37 +238,47 @@ function isSectionEnabledForUser(user: any, key: string) {
             label: 'POS & Sales',
             items: [
               { to: '/live-daily-report', label: 'Live Daily Transactions', icon: <Activity size={18} />, key: 'reports_live_daily' },
-              { to: '/concept-performance/sales-analytics', label: 'Sales & Analytics', icon: <BarChart3 size={18} />, key: 'concept_sales_analytics' },
               { to: '/pos/orders-history', label: 'Order History & Channels', icon: <History size={18} />, key: 'orders_history' },
               { to: '/client-orders/reports', label: 'Client Orders Reports', icon: <FileText size={18} />, visible: canAccess('client_orders', !!permissions?.can_view_client_orders), key: 'client_orders' },
               { to: '/voids', label: 'Void Receipts', icon: <Receipt size={18} />, visible: canAccess('voids', !!permissions?.can_view_voids), key: 'voids' }
             ]
           },
           {
-            label: 'Finance',
+            label: 'Menu & Kitchen',
             items: [
-              { to: '/finance/multi-concept?tab=consolidated', label: 'Consolidated Financials', icon: <DollarSign size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial', activeTabs: ['consolidated', 'period_mgmt', 'reports'] },
+              { to: '/reports/recipes', label: 'Item Recipes Report', icon: <FileSpreadsheet size={18} />, key: 'reports_recipes' },
+              { to: '/menu-profitability', label: 'Menu Profitability', icon: <BarChart3 size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports || permissions?.can_view_menu_manual !== false), key: 'menu_profitability' }
+            ]
+          },
+          {
+            label: 'Inventory & Cost Control',
+            items: [
+              { to: '/price-intelligence', label: 'Supplier Price Intelligence', icon: <TrendingUp size={18} />, visible: canAccess('price_intelligence', permissions?.can_view_price_intelligence !== false), key: 'price_intelligence' },
+              { to: '/inventory-intelligence', label: 'Inventory Intelligence', icon: <TrendingUp size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports), key: 'inventory_reporting' },
+              { to: '/cost-control', label: 'Cost Control & Variance', icon: <Target size={18} />, visible: canAccess('cost_control', !!permissions?.can_view_cost_control || !!permissions?.can_view_variance_financials), key: 'cost_control' },
+              { to: '/waste', label: 'Waste Management', icon: <Trash2 size={18} />, visible: canAccess('waste', permissions?.can_view_waste_report !== false || permissions?.can_log_waste !== false), key: 'waste' }
+            ]
+          },
+          {
+            label: 'Finance & Concept Performance',
+            items: [
+              { to: '/concept-performance/sales-analytics', label: 'Sales & Analytics', icon: <BarChart3 size={18} />, key: 'concept_sales_analytics' },
               { to: '/finance/multi-concept?tab=dashboard', label: 'Concept Performance', icon: <Layers size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial', activeTabs: ['dashboard', 'comparison', 'channels', 'settlements', 'inventory'] },
+              { to: '/finance/multi-concept?tab=consolidated', label: 'Consolidated Financials', icon: <DollarSign size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial', activeTabs: ['consolidated', 'period_mgmt', 'reports'] },
               { to: '/operating-profitability', label: 'Company Expenses & Store P&L', icon: <DollarSign size={18} />, visible: canAccess('finance', !!permissions?.can_view_operating_profitability || !!permissions?.can_view_finance_dashboard), key: 'operating_profitability' },
               { to: '/finance/shift-closing-audit', label: 'Shift Closing Audit', icon: <Shield size={18} />, visible: canAccess('cash_control', !!permissions?.can_view_cash_reconciliation || !!permissions?.can_view_finance_dashboard), key: 'shift_closing_audit' },
               { to: '/finance/payments', label: 'Payment Details', icon: <Coins size={18} />, visible: canAccess('payment_details', !!permissions?.can_view_finance_dashboard), key: 'payment_details' }
             ]
           },
           {
-            label: 'Menu & Inventory',
+            label: 'Customers & CRM',
             items: [
-              { to: '/reports/recipes', label: 'Item Recipes Report', icon: <FileSpreadsheet size={18} />, key: 'reports_recipes' },
-              { to: '/menu-profitability', label: 'Menu Profitability', icon: <BarChart3 size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports || permissions?.can_view_menu_manual !== false), key: 'menu_profitability' },
-              { to: '/inventory-intelligence', label: 'Inventory Intelligence', icon: <TrendingUp size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports), key: 'inventory_reporting' },
-              { to: '/cost-control', label: 'Cost Control & Variance', icon: <Target size={18} />, visible: canAccess('cost_control', !!permissions?.can_view_cost_control || !!permissions?.can_view_variance_financials), key: 'cost_control' },
-              { to: '/price-intelligence', label: 'Supplier Price Intelligence', icon: <TrendingUp size={18} />, visible: canAccess('price_intelligence', permissions?.can_view_price_intelligence !== false), key: 'price_intelligence' },
-              { to: '/waste', label: 'Waste Management', icon: <Trash2 size={18} />, visible: canAccess('waste', permissions?.can_view_waste_report !== false || permissions?.can_log_waste !== false), key: 'waste' }
+              { to: '/complaints/analytics', label: 'Complaints Analytics', icon: <BarChart3 size={18} />, visible: canAccess('complaints', !!permissions?.can_view_complaints), key: 'complaints' }
             ]
           },
           {
-            label: 'CRM & Administration',
+            label: 'Administration',
             items: [
-              { to: '/complaints/analytics', label: 'Complaints Analytics', icon: <BarChart3 size={18} />, visible: canAccess('complaints', !!permissions?.can_view_complaints), key: 'complaints' },
               { to: '/signin-logs', label: 'Sign-In Logs', icon: <History size={18} />, visible: canAccess('signin_logs', !!permissions?.can_view_signin_logs), key: 'signin_logs' }
             ]
           }
@@ -293,7 +305,8 @@ function isSectionEnabledForUser(user: any, key: string) {
           { to: '/crm/contacts', label: 'Customer Contacts', icon: <Users size={18} />, key: 'crm_contacts' },
           { to: '/crm/loyalty', label: 'Loyalty & Promos', icon: <Gift size={18} />, key: 'crm_loyalty' },
           { to: '/crm/delivery', label: 'Delivery Pricing', icon: <Truck size={18} />, key: 'crm_delivery' },
-          { to: '/complaints', label: 'Client Complaints', icon: <MessageSquare size={18} />, visible: canAccess('complaints', !!permissions?.can_view_complaints), key: 'complaints' }
+          { to: '/complaints', label: 'Client Complaints', icon: <MessageSquare size={18} />, visible: canAccess('complaints', !!permissions?.can_view_complaints), key: 'complaints' },
+          { to: '/complaints/analytics', label: 'Complaints Analytics', icon: <BarChart3 size={18} />, visible: canAccess('complaints', !!permissions?.can_view_complaints), key: 'complaints' }
         ]
       },
       {
