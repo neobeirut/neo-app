@@ -1,6 +1,6 @@
 // FLOW POS — Table & Item Transfer Service
 import { supabase } from '../../api/supabase';
-import { COMMERCE_API_BASE } from '../config';
+import { COMMERCE_API_BASE, HAS_COMMERCE_API } from '../config';
 import { logSensitivePosAction } from './posPermissionService';
 import { createDirectOrder, updateDirectOrderStatus } from './posOrderService';
 
@@ -132,11 +132,55 @@ export async function executeTransferEntireTable(params: TransferEntireTablePara
       `Table ${fromClean.replace(/^T/, '')}`
     ];
 
-    const cleanDest = finalTargetCode.replace(/^T/, '');
+    const cleanDest = finalTargetCode.replace(/^T/i, '');
+    const toVariants = [
+      finalTargetCode,
+      `T${cleanDest}`,
+      cleanDest,
+      `Table ${finalTargetCode}`,
+      `Table ${cleanDest}`
+    ];
 
-    // 1. Update orders in pos_orders
+    // 0. Guard: prevent moving an entire table onto a table that is already occupied
+    const { data: conflictingDestOrders } = await supabase
+      .from('pos_orders')
+      .select('id, table_label, status')
+      .eq('branch_id', params.branchId)
+      .in('status', ['held', 'preparing', 'new', 'confirmed', 'ready', 'open', 'occupied', 'bill_requested'])
+      .in('table_label', toVariants);
+
+    const otherDestOrder = (conflictingDestOrders || []).find(
+      (o: any) => !params.fromOrderId || String(o.id) !== String(params.fromOrderId)
+    );
+    if (otherDestOrder) {
+      throw new Error(
+        `Table ${finalTargetCode} is already occupied (Order #${otherDestOrder.id}). Use "Selected Items" mode to move items into an occupied table.`
+      );
+    }
+
+    const { data: destSessionLinks } = await supabase
+      .from('pos_table_session_tables')
+      .select('session_id, session:pos_table_sessions(id, status, commerce_order_id)')
+      .eq('table_id', finalTargetId);
+
+    const conflictingSessionLink = (destSessionLinks || []).find((link: any) => {
+      const s = link.session;
+      if (!s) return false;
+      const st = String(s.status || '').toLowerCase();
+      if (['closed', 'cancelled', 'canceled', 'completed'].includes(st)) return false;
+      if (params.fromSessionId && String(s.id) === String(params.fromSessionId)) return false;
+      if (params.fromOrderId && s.commerce_order_id && String(s.commerce_order_id) === String(params.fromOrderId)) return false;
+      return Boolean(s.commerce_order_id);
+    });
+    if (conflictingSessionLink) {
+      throw new Error(
+        `Table ${finalTargetCode} already has an active table session. Use "Selected Items" mode to move items into an occupied table.`
+      );
+    }
+
+    // 1. Update ONLY the target order in pos_orders (never blanket-overwrite other orders on the same label)
     if (params.fromOrderId) {
-      await supabase
+      const { error: ordUpdateErr } = await supabase
         .from('pos_orders')
         .update({ 
           table_label: finalTargetCode,
@@ -144,7 +188,11 @@ export async function executeTransferEntireTable(params: TransferEntireTablePara
         })
         .eq('id', params.fromOrderId);
 
-      if (COMMERCE_API_BASE) {
+      if (ordUpdateErr) {
+        throw new Error(`Failed to update order table label: ${ordUpdateErr.message}`);
+      }
+
+      if (HAS_COMMERCE_API && COMMERCE_API_BASE) {
         fetch(`${COMMERCE_API_BASE}/api/pos/orders/${params.fromOrderId}/status`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -155,43 +203,69 @@ export async function executeTransferEntireTable(params: TransferEntireTablePara
           })
         }).catch(() => {});
       }
+    } else {
+      // Fallback only when fromOrderId was not provided, strictly scoped to this branch
+      const { error: fallbackOrdErr } = await supabase
+        .from('pos_orders')
+        .update({ 
+          table_label: finalTargetCode,
+          customer_name: `Table ${cleanDest}`
+        })
+        .eq('branch_id', params.branchId)
+        .in('status', ['held', 'preparing', 'new', 'confirmed', 'ready', 'open', 'occupied', 'bill_requested'])
+        .in('table_label', fromVariants);
+
+      if (fallbackOrdErr) {
+        throw new Error(`Failed to update table orders: ${fallbackOrdErr.message}`);
+      }
     }
 
-    // Also update any active order associated with source table
-    await supabase
-      .from('pos_orders')
-      .update({ 
-        table_label: finalTargetCode,
-        customer_name: `Table ${cleanDest}`
-      })
-      .in('status', ['held', 'preparing', 'new', 'confirmed', 'ready', 'open', 'occupied', 'bill_requested'])
-      .in('table_label', fromVariants);
+    // 2. Update pos_table_session_tables linkages (insert new link BEFORE deleting old links so failure never orphans the session)
+    let resolvedSessionId = params.fromSessionId || null;
+    if (!resolvedSessionId && params.fromOrderId) {
+      const { data: existingSession } = await supabase
+        .from('pos_table_sessions')
+        .select('id')
+        .eq('commerce_order_id', params.fromOrderId)
+        .in('status', ['opening', 'open', 'occupied', 'bill_requested'])
+        .maybeSingle();
+      if (existingSession?.id) {
+        resolvedSessionId = existingSession.id;
+      }
+    }
 
-    // 2. Update pos_table_session_tables linkages
-    if (params.fromSessionId) {
-      // Find source table id
+    if (resolvedSessionId) {
       const { data: sessionTables } = await supabase
         .from('pos_table_session_tables')
         .select('table_id')
-        .eq('session_id', params.fromSessionId);
+        .eq('session_id', resolvedSessionId);
 
-      if (sessionTables && sessionTables.length > 0) {
-        for (const st of sessionTables) {
-          await supabase
-            .from('pos_table_session_tables')
-            .delete()
-            .eq('session_id', params.fromSessionId)
-            .eq('table_id', st.table_id);
+      const oldTableIds = (sessionTables || [])
+        .map((st: any) => st.table_id)
+        .filter((tid: string) => tid !== finalTargetId);
+
+      const alreadyLinked = (sessionTables || []).some((st: any) => st.table_id === finalTargetId);
+      if (!alreadyLinked) {
+        const { error: linkInsertErr } = await supabase
+          .from('pos_table_session_tables')
+          .insert([{
+            session_id: resolvedSessionId,
+            table_id: finalTargetId,
+            is_primary: true
+          }]);
+
+        if (linkInsertErr) {
+          throw new Error(`Failed to move table session to ${finalTargetCode}: ${linkInsertErr.message}`);
         }
       }
 
-      await supabase
-        .from('pos_table_session_tables')
-        .insert([{
-          session_id: params.fromSessionId,
-          table_id: finalTargetId,
-          is_primary: true
-        }]);
+      for (const oldTid of oldTableIds) {
+        await supabase
+          .from('pos_table_session_tables')
+          .delete()
+          .eq('session_id', resolvedSessionId)
+          .eq('table_id', oldTid);
+      }
 
       await supabase
         .from('pos_table_sessions')
@@ -200,61 +274,33 @@ export async function executeTransferEntireTable(params: TransferEntireTablePara
           table_code: finalTargetCode,
           version: Date.now() 
         })
-        .eq('id', params.fromSessionId);
+        .eq('id', resolvedSessionId);
     } else if (params.fromOrderId) {
-      // If fromSessionId was null, find or create the active session
-      const { data: existingSession } = await supabase
+      const { data: createdSess } = await supabase
         .from('pos_table_sessions')
+        .insert([{
+          branch_id: params.branchId,
+          restaurant_id: params.restaurantId,
+          table_id: finalTargetId,
+          table_code: finalTargetCode,
+          commerce_order_id: params.fromOrderId,
+          status: 'occupied',
+          guest_count: 2,
+          waiter_name: params.staffUser?.name || 'Staff',
+          opened_by_name_snapshot: params.staffUser?.name || 'Staff',
+          assigned_waiter_name_snapshot: params.staffUser?.name || 'Staff',
+          version: 1
+        }])
         .select('id')
-        .eq('commerce_order_id', params.fromOrderId)
-        .in('status', ['open', 'occupied', 'bill_requested'])
-        .maybeSingle();
-
-      if (existingSession?.id) {
-        await supabase
-          .from('pos_table_session_tables')
-          .delete()
-          .eq('session_id', existingSession.id);
+        .single();
+      if (createdSess?.id) {
         await supabase
           .from('pos_table_session_tables')
           .insert([{
-            session_id: existingSession.id,
+            session_id: createdSess.id,
             table_id: finalTargetId,
             is_primary: true
           }]);
-        await supabase
-          .from('pos_table_sessions')
-          .update({
-            table_id: finalTargetId,
-            table_code: finalTargetCode,
-            version: Date.now()
-          })
-          .eq('id', existingSession.id);
-      } else {
-        const { data: createdSess } = await supabase
-          .from('pos_table_sessions')
-          .insert([{
-            branch_id: params.branchId,
-            restaurant_id: params.restaurantId,
-            table_id: finalTargetId,
-            table_code: finalTargetCode,
-            commerce_order_id: params.fromOrderId,
-            status: 'occupied',
-            guest_count: 2,
-            waiter_name: params.staffUser?.name || 'Staff',
-            version: 1
-          }])
-          .select('id')
-          .single();
-        if (createdSess?.id) {
-          await supabase
-            .from('pos_table_session_tables')
-            .insert([{
-              session_id: createdSess.id,
-              table_id: finalTargetId,
-              is_primary: true
-            }]);
-        }
       }
     }
 
@@ -345,12 +391,35 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
     const { data: existingDestOrders } = await supabase
       .from('pos_orders')
       .select('id, items:pos_order_items(*)')
+      .eq('branch_id', params.branchId)
       .in('table_label', toVariants)
       .in('status', ['held', 'preparing', 'new', 'confirmed', 'ready', 'open', 'occupied', 'bill_requested'])
       .order('id', { ascending: false })
       .limit(1);
 
-    const destOrder = existingDestOrders && existingDestOrders.length > 0 ? existingDestOrders[0] : null;
+    let destOrder = existingDestOrders && existingDestOrders.length > 0 ? existingDestOrders[0] : null;
+
+    // Also check if targetTable has an active session pointing to an open order (protects against any label mismatch)
+    if (!destOrder) {
+      const { data: destLinks } = await supabase
+        .from('pos_table_session_tables')
+        .select('session:pos_table_sessions(id, status, commerce_order_id)')
+        .eq('table_id', targetTable.id);
+      const activeSess: any = (destLinks || []).find((l: any) => {
+        const s = Array.isArray(l.session) ? l.session[0] : l.session;
+        return s && s.commerce_order_id && !['closed', 'cancelled', 'canceled', 'completed'].includes(String(s.status || '').toLowerCase());
+      });
+      const activeSessObj = Array.isArray(activeSess?.session) ? activeSess.session[0] : activeSess?.session;
+      if (activeSessObj?.commerce_order_id) {
+        const { data: sessOrd } = await supabase
+          .from('pos_orders')
+          .select('id, status, items:pos_order_items(*)')
+          .eq('id', activeSessObj.commerce_order_id)
+          .in('status', ['held', 'preparing', 'new', 'confirmed', 'ready', 'open', 'occupied', 'bill_requested'])
+          .maybeSingle();
+        if (sessOrd) destOrder = sessOrd;
+      }
+    }
 
     // Items to add to destination table
     const itemsToAdd = params.selectedItems.map(item => ({
@@ -377,6 +446,7 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
         quantity: Number(i.quantity || i.qty) || 1,
         unit_price: Number(i.unit_price) || 0,
         customizations: i.customizations || [],
+        customizations_json: i.customizations_json,
         comment: i.comment || i.note || '',
         item_added_by: i.item_added_by,
         item_added_by_id: i.item_added_by_id
@@ -386,7 +456,7 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
       const newDestSubtotal = mergedDestItems.reduce((acc, it) => acc + it.unit_price * it.quantity, 0);
 
       // Update Commerce API if available
-      if (COMMERCE_API_BASE && /^\d+$/.test(String(destOrder.id))) {
+      if (HAS_COMMERCE_API && COMMERCE_API_BASE && /^\d+$/.test(String(destOrder.id))) {
         try {
           await fetch(`${COMMERCE_API_BASE}/api/pos/orders/${destOrder.id}/status`, {
             method: 'PATCH',
@@ -403,11 +473,14 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
         }
       }
 
-      await updateDirectOrderStatus(destOrder.id, {
+      const destUpdateRes = await updateDirectOrderStatus(destOrder.id, {
         subtotal: newDestSubtotal,
         total: newDestSubtotal,
         items: mergedDestItems
       });
+      if (!destUpdateRes?.success) {
+        throw new Error(destUpdateRes?.error || 'Failed to add transferred items to destination table. Source items were NOT modified.');
+      }
 
       targetDestOrderId = destOrder.id;
     } else {
@@ -435,7 +508,7 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
       });
 
       let extOrderId: any = null;
-      if (COMMERCE_API_BASE) {
+      if (HAS_COMMERCE_API && COMMERCE_API_BASE) {
         try {
           const extRes = await fetch(`${COMMERCE_API_BASE}/api/pos/orders`, {
             method: 'POST',
@@ -488,6 +561,8 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
           status: 'occupied',
           guest_count: 2,
           waiter_name: params.staffUser.name || 'Staff',
+          opened_by_name_snapshot: params.staffUser.name || 'Staff',
+          assigned_waiter_name_snapshot: params.staffUser.name || 'Staff',
           version: 1
         }])
         .select('id')
@@ -538,7 +613,7 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
     if (params.fromOrderId) {
       if (sourceHasItems) {
         // Dual-write update to Commerce API & Supabase pos_orders
-        if (COMMERCE_API_BASE && /^\d+$/.test(String(params.fromOrderId))) {
+        if (HAS_COMMERCE_API && COMMERCE_API_BASE && /^\d+$/.test(String(params.fromOrderId))) {
           try {
             await fetch(`${COMMERCE_API_BASE}/api/pos/orders/${params.fromOrderId}/status`, {
               method: 'PATCH',
@@ -555,7 +630,7 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
           }
         }
 
-        await updateDirectOrderStatus(params.fromOrderId, {
+        const srcUpdateRes = await updateDirectOrderStatus(params.fromOrderId, {
           subtotal: newSourceSubtotal,
           total: newSourceSubtotal,
           items: updatedSourceItems.map(it => ({
@@ -571,15 +646,18 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
             item_added_by_id: it.item_added_by_id
           }))
         });
+        if (!srcUpdateRes?.success) {
+          throw new Error(srcUpdateRes?.error || 'Items were added to destination table, but updating the source table failed.');
+        }
       } else {
-        // All items transferred out: update order status to cancelled or held empty
-        if (COMMERCE_API_BASE && /^\d+$/.test(String(params.fromOrderId))) {
+        // All items transferred out: close the empty source order and release its table session
+        if (HAS_COMMERCE_API && COMMERCE_API_BASE && /^\d+$/.test(String(params.fromOrderId))) {
           try {
             await fetch(`${COMMERCE_API_BASE}/api/pos/orders/${params.fromOrderId}/status`, {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                status: 'completed',
+                status: 'cancelled',
                 subtotal: 0,
                 total: 0,
                 items: []
@@ -588,15 +666,23 @@ export async function executeTransferSelectedItems(params: TransferSelectedItems
           } catch (e) {}
         }
         await updateDirectOrderStatus(params.fromOrderId, {
+          status: 'cancelled',
           subtotal: 0,
           total: 0,
           items: []
         });
+        const closedAt = new Date().toISOString();
         if (params.fromSessionId) {
           await supabase
             .from('pos_table_sessions')
-            .update({ status: 'completed' })
+            .update({ status: 'closed', closed_at: closedAt })
             .eq('id', params.fromSessionId);
+        } else {
+          await supabase
+            .from('pos_table_sessions')
+            .update({ status: 'closed', closed_at: closedAt })
+            .eq('commerce_order_id', params.fromOrderId)
+            .in('status', ['opening', 'open', 'occupied', 'bill_requested']);
         }
       }
     }

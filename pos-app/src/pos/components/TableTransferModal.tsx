@@ -114,6 +114,11 @@ export function TableTransferModal({
 
   // Handle selecting a destination table tile
   const handleSelectTableTile = (tbl: PosTable) => {
+    const isOccupied = tbl.status === 'occupied' || tbl.status === 'bill_requested';
+    if (transferMode === 'entire' && isOccupied) {
+      setErrorMsg(`Table ${tbl.table_code} is already occupied. Switch to "Selected Items" mode to move items into an occupied table.`);
+      return;
+    }
     setSelectedDestTable(tbl);
     setDestTableInput(tbl.table_code);
     setErrorMsg('');
@@ -180,6 +185,12 @@ export function TableTransferModal({
     const destTableCode = rawDest.startsWith('T') ? rawDest : `T${rawDest}`;
 
     if (transferMode === 'entire') {
+      const matchedDest = availableTables.find(t => t.table_code.replace(/^T/i, '').toUpperCase() === cleanDest);
+      if (matchedDest && (matchedDest.status === 'occupied' || matchedDest.status === 'bill_requested')) {
+        setErrorMsg(`Table ${matchedDest.table_code} is already occupied. Switch to "Selected Items" mode to move items into an occupied table.`);
+        return;
+      }
+
       // Entire Table Transfer
       const canTransfer =
         hasPosPermission(currentUser, 'transfer_table') ||
