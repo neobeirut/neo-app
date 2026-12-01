@@ -67,7 +67,7 @@ export default function CrmHubScreen({ user, defaultTab }: CrmHubScreenProps) {
     navigate('/crm/inbox');
   };
 
-  const tabs: { key: CrmTab; label: string; icon: React.ReactNode; badge?: string }[] = [
+  const allTabs: { key: CrmTab; label: string; icon: React.ReactNode; badge?: string }[] = [
     { key: 'inbox', label: 'Live WhatsApp Inbox', icon: <MessageSquare size={16} /> },
     { key: 'contacts', label: 'Customer Contacts', icon: <Users size={16} /> },
     { key: 'products', label: 'Menu Products', icon: <ShoppingBag size={16} />, badge: productsCount !== null ? `${productsCount}` : undefined },
@@ -78,6 +78,19 @@ export default function CrmHubScreen({ user, defaultTab }: CrmHubScreenProps) {
     { key: 'delivery', label: 'Delivery Pricing', icon: <Truck size={16} /> },
     { key: 'ai_assistant', label: 'NÉO AI Assistant', icon: <Bot size={16} /> },
   ];
+
+  // Horizontal menu only displays sub-tabs belonging to the current vertical section,
+  // never repeating sibling sections that already exist in the left sidebar.
+  const sectionSubTabs: Partial<Record<CrmTab, CrmTab[]>> = {
+    products: ['products', 'modifiers'],
+    modifiers: ['products', 'modifiers'],
+    inbox: ['inbox', 'templates', 'campaigns'],
+    templates: ['inbox', 'templates', 'campaigns'],
+    campaigns: ['inbox', 'templates', 'campaigns'],
+  };
+
+  const visibleSubTabKeys = sectionSubTabs[activeTab] || [];
+  const tabs = allTabs.filter(t => visibleSubTabKeys.includes(t.key));
 
   const pageTitle: Record<CrmTab, string> = {
     inbox: 'WhatsApp Live Inbox',
@@ -124,48 +137,50 @@ export default function CrmHubScreen({ user, defaultTab }: CrmHubScreenProps) {
         </div>
       </div>
 
-      {/* Tab Navigation */}
-      <div style={{ display: 'flex', gap: '6px', borderBottom: '1px solid var(--border)', paddingBottom: '8px', overflowX: 'auto' }}>
-        {tabs.map(t => {
-          const isActive = activeTab === t.key;
-          return (
-            <button
-              key={t.key}
-              onClick={() => handleTabChange(t.key)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '7px 12px',
-                borderRadius: '8px',
-                border: 'none',
-                backgroundColor: isActive ? 'var(--primary)' : '#ffffff',
-                color: isActive ? '#ffffff' : 'var(--text-main)',
-                fontSize: '13px',
-                fontWeight: isActive ? 700 : 500,
-                cursor: 'pointer',
-                boxShadow: isActive ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-                whiteSpace: 'nowrap',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              {t.icon}
-              <span>{t.label}</span>
-              {t.badge && (
-                <span style={{
-                  fontSize: '11px',
-                  padding: '1px 6px',
-                  borderRadius: '10px',
-                  backgroundColor: isActive ? 'rgba(255,255,255,0.25)' : 'var(--border)',
-                  color: isActive ? '#ffffff' : 'var(--text-muted)'
-                }}>
-                  {t.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {/* Section Sub-Menu Tabs (only shown when the current vertical section has sub-views) */}
+      {tabs.length > 1 && (
+        <div style={{ display: 'flex', gap: '6px', borderBottom: '1px solid var(--border)', paddingBottom: '8px', overflowX: 'auto' }}>
+          {tabs.map(t => {
+            const isActive = activeTab === t.key;
+            return (
+              <button
+                key={t.key}
+                onClick={() => handleTabChange(t.key)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '7px 12px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: isActive ? 'var(--primary)' : '#ffffff',
+                  color: isActive ? '#ffffff' : 'var(--text-main)',
+                  fontSize: '13px',
+                  fontWeight: isActive ? 700 : 500,
+                  cursor: 'pointer',
+                  boxShadow: isActive ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
+                  whiteSpace: 'nowrap',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                {t.icon}
+                <span>{t.label}</span>
+                {t.badge && (
+                  <span style={{
+                    fontSize: '11px',
+                    padding: '1px 6px',
+                    borderRadius: '10px',
+                    backgroundColor: isActive ? 'rgba(255,255,255,0.25)' : 'var(--border)',
+                    color: isActive ? '#ffffff' : 'var(--text-muted)'
+                  }}>
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Tab Content */}
       <div>

@@ -761,6 +761,22 @@ button[style*="var(--success)"],
   margin-bottom: 2px;
 }
 
+.sidebar-subgroup-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+  padding: 8px 10px 3px;
+  margin-top: 2px;
+  opacity: 0.8;
+}
+
+.sidebar-subgroup-label:first-child {
+  padding-top: 4px;
+  margin-top: 0;
+}
+
 /* ── Square buttons across the Admin app ── */
 button {
   border-radius: 4px !important;

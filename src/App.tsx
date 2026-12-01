@@ -64,6 +64,7 @@ import MenuProfitabilityScreen from './screens/MenuProfitabilityScreen';
 import StoreOperatingProfitabilityScreen from './screens/StoreOperatingProfitabilityScreen';
 import CostControlScreen from './screens/CostControlScreen';
 import CashControlScreen from './screens/CashControlScreen';
+import ShiftClosingAuditScreen from './screens/ShiftClosingAuditScreen';
 import DailyProductionScreen from './screens/DailyProductionScreen';
 import PosInvoiceGeneratorScreen from './screens/pos/PosInvoiceGeneratorScreen';
 import CompanySettingsScreen from './screens/CompanySettingsScreen';
@@ -75,22 +76,76 @@ import OvrloadMigrationPlanScreen from './screens/OvrloadMigrationPlanScreen';
 import { ConceptProvider, useActiveConcept } from './context/ConceptContext';
 import ConceptSelector from './components/common/ConceptSelector';
 
+function isSectionEnabledForUser(user: any, key: string) {
+  if (user?.role?.toLowerCase() === 'superadmin') return true;
+  if (
+    key === 'permissions' ||
+    key === 'pos_permissions' ||
+    key === 'company_settings' ||
+    key === 'concept_settings' ||
+    key === 'live_daily_report' ||
+    key === 'pos_live_daily_report' ||
+    key === 'orders_history' ||
+    key === 'concept_sales_analytics' ||
+    key === 'pos_terminal' ||
+    key === 'pos_printers' ||
+    key === 'pos_settings' ||
+    key === 'pos_invoice_generator' ||
+    key.startsWith('crm') ||
+    key === 'crm' ||
+    key.startsWith('reports') ||
+    key === 'reports'
+  ) {
+    return true;
+  }
+  const enabledSections = user?.restaurants?.settings?.enabled_sections;
+  if (!enabledSections) return true; // Default to enabled if not configured
+  if (key === 'inventory_reporting' || key === 'cost_control' || key === 'daily_production' || key === 'menu_profitability') {
+    return (
+      enabledSections.includes('inventory_reporting') ||
+      enabledSections.includes('inventory') ||
+      enabledSections.includes('cost_control') ||
+      enabledSections.includes('daily_production') ||
+      enabledSections.includes('menu')
+    );
+  }
+  if (
+    key === 'payment_details' ||
+    key === 'reel_credit' ||
+    key === 'cash_control' ||
+    key === 'shift_closing_audit' ||
+    key === 'operating_profitability' ||
+    key === 'month_end_reconciliation' ||
+    key.startsWith('multi_concept_financial')
+  ) {
+    return enabledSections.includes(key) || enabledSections.includes('finance');
+  }
+  if (key === 'wallets') {
+    return enabledSections.includes(key) || enabledSections.includes('branch_management') || enabledSections.includes('finance');
+  }
+  if (key === 'departments_sections' || key === 'salary_payments') {
+    return enabledSections.includes(key) || enabledSections.includes('employees');
+  }
+  if (key === 'specials') {
+    return enabledSections.includes(key) || enabledSections.includes('menu');
+  }
+  return enabledSections.includes(key);
+}
+
   function Sidebar({ onLogout, permissions, user }: { onLogout: () => void; permissions: any; user: any }) {
     const location = useLocation();
     const { isInstallable, isInstalled, installApp } = usePWA();
     const { activeConcept, activeProfile } = useActiveConcept();
 
     const [collapsedGroups, setCollapsedGroups] = useState<{ [key: string]: boolean }>({
-      'Company Finance': false,
-      'Concept Performance': false,
-      'Cost Control': false,
       'POS & Sales': false,
       'Menu & Kitchen': false,
-      'Inventory & Procurement': false,
+      'Inventory & Cost Control': false,
+      'Finance & Concept Performance': false,
       'Reports': false,
       'Team & Staff': false,
       'Customers & CRM': false,
-      Administration: false,
+      'Administration': false,
     });
 
     const toggleGroup = (name: string) => {
@@ -100,25 +155,7 @@ import ConceptSelector from './components/common/ConceptSelector';
       }));
     };
 
-    const isSectionEnabled = (key: string) => {
-      if (user?.role?.toLowerCase() === 'superadmin') return true;
-      if (key === 'permissions' || key === 'pos_permissions' || key === 'company_settings' || key === 'live_daily_report' || key === 'pos_live_daily_report' || key.startsWith('crm') || key.startsWith('reports') || key === 'reports') return true;
-      const enabledSections = user?.restaurants?.settings?.enabled_sections;
-      if (!enabledSections) return true; // Default to enabled if not configured
-      if (key === 'inventory_reporting' || key === 'cost_control' || key === 'daily_production') {
-        return enabledSections.includes('inventory_reporting') || enabledSections.includes('inventory') || enabledSections.includes('cost_control') || enabledSections.includes('daily_production') || enabledSections.includes('menu');
-      }
-      if (key === 'payment_details' || key === 'reel_credit' || key === 'cash_control') {
-        return enabledSections.includes(key) || enabledSections.includes('finance');
-      }
-      if (key === 'wallets') {
-        return enabledSections.includes(key) || enabledSections.includes('branch_management') || enabledSections.includes('finance');
-      }
-      if (key === 'departments_sections' || key === 'salary_payments') {
-        return enabledSections.includes(key) || enabledSections.includes('employees');
-      }
-      return enabledSections.includes(key);
-    };
+    const isSectionEnabled = (key: string) => isSectionEnabledForUser(user, key);
 
     const canAccess = (moduleKey: string, staffFallback: boolean = false) => {
       if (moduleKey.startsWith('crm')) return true;
@@ -135,54 +172,12 @@ import ConceptSelector from './components/common/ConceptSelector';
         ]
       },
       {
-        name: 'Company Finance',
-        items: [
-          { to: '/live-daily-report', label: 'Live Daily Transactions', icon: <Activity size={18} />, key: 'live_daily_report' },
-          { to: '/finance', label: 'Central Finance Dashboard', icon: <TrendingUp size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'finance' },
-          { to: '/finance/multi-concept?tab=consolidated', label: 'Consolidated Financial Reports', icon: <DollarSign size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial' },
-          { to: '/purchasing', label: 'Supplier Invoices & Payments', icon: <Truck size={18} />, visible: canAccess('purchasing', permissions?.can_create_purchasing !== false || permissions?.can_receive_purchasing !== false), key: 'purchasing' },
-          { to: '/salary-payments', label: 'Payroll Payments', icon: <DollarSign size={18} />, visible: canAccess('salary_payments', false), key: 'salary_payments' },
-          { to: '/operating-profitability', label: 'Company Expenses & Store P&L', icon: <DollarSign size={18} />, visible: canAccess('finance', !!permissions?.can_view_operating_profitability || !!permissions?.can_view_finance_dashboard), key: 'operating_profitability' },
-          { to: '/cash-control', label: 'Cashflow & Banking', icon: <Coins size={18} />, visible: canAccess('cash_control', !!permissions?.can_view_cash_reconciliation || !!permissions?.can_view_settlements || !!permissions?.can_view_finance_dashboard), key: 'cash_control' },
-          { to: '/finance/month-end-reconciliation', label: 'Month-End Reconciliation & Closing', icon: <Lock size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'month_end_reconciliation' },
-          { to: '/finance/payments', label: 'Payment Details', icon: <Coins size={18} />, visible: canAccess('payment_details', !!permissions?.can_view_finance_dashboard), key: 'payment_details' },
-          { to: '/wallets', label: 'Manage E-Wallets', icon: <Coins size={18} />, visible: canAccess('wallets', !!permissions?.can_manage_wallets), key: 'wallets' },
-          { to: '/reel-credit', label: 'Reel Credit', icon: <Receipt size={18} />, visible: canAccess('reel_credit', !!permissions?.can_view_finance_dashboard), key: 'reel_credit' }
-        ]
-      },
-      {
-        name: 'Concept Performance',
-        items: [
-          { to: '/concept-performance/sales-analytics', label: 'Sales & Analytics', icon: <BarChart3 size={18} />, key: 'concept_sales_analytics' },
-          { to: '/finance/multi-concept?tab=comparison', label: 'Three-Level Concept P&L', icon: <Layers size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial_pnl' },
-          { to: '/finance/multi-concept?tab=dashboard', label: 'Concept Executive Dashboard', icon: <LayoutDashboard size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial_dash' },
-          { to: '/pos/orders-history', label: 'Order History & Sales Channels', icon: <History size={18} />, key: 'orders_history' },
-          { to: '/finance/multi-concept?tab=channels', label: 'Product & Channel Profitability', icon: <ShoppingBag size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial_channels' },
-          { to: '/cash-control', label: 'Concept Cash Shifts & Handover', icon: <DollarSign size={18} />, visible: canAccess('cash_control', !!permissions?.can_view_cash_reconciliation || !!permissions?.can_view_settlements || !!permissions?.can_view_finance_dashboard), key: 'cash_control_shifts' },
-          { to: '/finance/multi-concept?tab=settlements', label: 'Marketplace Settlements (Toters/NokNok)', icon: <TrendingUp size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial_settlements' },
-          { to: '/finance/multi-concept?tab=inventory', label: 'Concept Working Capital & Stock', icon: <Package size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial_inventory' }
-        ]
-      },
-      {
-        name: 'Cost Control',
-        items: [
-          { to: '/menu', label: 'Recipe Costing (BOM)', icon: <ChefHat size={18} />, visible: canAccess('menu', permissions?.can_view_menu_manual !== false), key: 'menu' },
-          { to: '/production-recipes', label: 'Production Costing', icon: <ChefHat size={18} />, visible: canAccess('menu', permissions?.can_view_menu_manual !== false), key: 'menu' },
-          { to: '/daily-production', label: 'Daily Production Batches', icon: <Flame size={18} />, visible: canAccess('menu', permissions?.can_view_menu_manual !== false), key: 'daily_production' },
-          { to: '/finance/multi-concept?tab=inventory', label: 'Inventory Working Capital Valuation', icon: <Package size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial' },
-          { to: '/cost-control', label: 'Theoretical vs Actual Consumption', icon: <Target size={18} />, visible: canAccess('cost_control', !!permissions?.can_view_cost_control || !!permissions?.can_view_variance_financials), key: 'cost_control' },
-          { to: '/waste', label: 'Four-Tier Waste Allocation', icon: <Trash2 size={18} />, visible: canAccess('waste', permissions?.can_view_waste_report !== false || permissions?.can_log_waste !== false), key: 'waste' },
-          { to: '/inventory-intelligence', label: 'Stock Variances & Intelligence', icon: <TrendingUp size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports), key: 'inventory_reporting' }
-        ]
-      },
-      {
         name: 'POS & Sales',
         items: [
           { to: '/pos', label: 'Point of Sale (POS)', icon: <Store size={18} />, key: 'pos_terminal', externalHref: '/new/pos' },
-          { to: '/86', label: '86 Missing Items', icon: <AlertTriangle size={18} />, visible: canAccess('missing_items', permissions?.can_view_86 !== false || permissions?.can_manage_86 !== false), key: 'missing_items' },
-          { to: '/crm/products', label: 'Menu Products', icon: <ShoppingBag size={18} />, key: 'crm_products' },
           { to: '/live-daily-report', label: 'Live Daily Transactions', icon: <Activity size={18} />, key: 'pos_live_daily_report' },
           { to: '/pos/orders-history', label: 'Order History & Channels', icon: <History size={18} />, key: 'orders_history' },
+          { to: '/86', label: '86 Missing Items', icon: <AlertTriangle size={18} />, visible: canAccess('missing_items', permissions?.can_view_86 !== false || permissions?.can_manage_86 !== false), key: 'missing_items' },
           { to: '/orders', label: 'Branch Orders', icon: <ShoppingBag size={18} />, visible: canAccess('orders', permissions?.can_create_orders !== false || permissions?.can_receive_orders !== false), key: 'orders' },
           { to: '/client-orders', label: 'Client Orders', icon: <Briefcase size={18} />, visible: canAccess('client_orders', !!permissions?.can_view_client_orders), key: 'client_orders' },
           { to: '/reservations', label: 'Table Reservations', icon: <Calendar size={18} />, visible: canAccess('reservations', !!permissions?.can_manage_reservations), key: 'reservations' },
@@ -194,26 +189,87 @@ import ConceptSelector from './components/common/ConceptSelector';
         ]
       },
       {
-        name: 'Inventory & Procurement',
+        name: 'Menu & Kitchen',
+        items: [
+          { to: '/crm/products', label: 'Menu Products & Modifiers', icon: <ShoppingBag size={18} />, key: 'crm_products', activePaths: ['/crm/products', '/crm/modifiers'] },
+          { to: '/menu', label: 'Recipe Costing (BOM)', icon: <ChefHat size={18} />, visible: canAccess('menu', permissions?.can_view_menu_manual !== false), key: 'menu' },
+          { to: '/production-recipes', label: 'Production Recipes', icon: <ChefHat size={18} />, visible: canAccess('menu', permissions?.can_view_menu_manual !== false), key: 'menu' },
+          { to: '/daily-production', label: 'Daily Production Batches', icon: <Flame size={18} />, visible: canAccess('menu', permissions?.can_view_menu_manual !== false), key: 'daily_production' },
+          { to: '/menu-profitability', label: 'Menu Profitability', icon: <BarChart3 size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports || permissions?.can_view_menu_manual !== false), key: 'menu_profitability' },
+          { to: '/specials', label: 'Chef Specials', icon: <Sparkles size={18} />, visible: canAccess('specials', !!permissions?.can_view_upsell), key: 'specials' }
+        ]
+      },
+      {
+        name: 'Inventory & Cost Control',
         items: [
           { to: '/catalog', label: 'Item Catalog', icon: <Package size={18} />, visible: canAccess('catalog', permissions?.can_view_catalog !== false), key: 'catalog' },
-          { to: '/86', label: '86 Missing Items', icon: <AlertTriangle size={18} />, visible: canAccess('missing_items', permissions?.can_view_86 !== false || permissions?.can_manage_86 !== false), key: 'missing_items' },
           { to: '/inventory-reporting', label: 'Inventory Management', icon: <ClipboardList size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory), key: 'inventory_reporting' },
           { to: '/purchasing', label: 'Purchasing & Procurement', icon: <Truck size={18} />, visible: canAccess('purchasing', permissions?.can_create_purchasing !== false || permissions?.can_receive_purchasing !== false), key: 'purchasing' },
           { to: '/suppliers', label: 'Supplier Management', icon: <Store size={18} />, visible: canAccess('suppliers', permissions?.can_view_suppliers !== false), key: 'suppliers' },
           { to: '/price-intelligence', label: 'Supplier Price Intelligence', icon: <TrendingUp size={18} />, visible: canAccess('price_intelligence', permissions?.can_view_price_intelligence !== false), key: 'price_intelligence' },
           { to: '/replenishment-planning', label: 'Replenishment Planning', icon: <ShoppingCart size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports || !!permissions?.can_view_replenishment), key: 'inventory_reporting' },
           { to: '/inventory-intelligence', label: 'Inventory Intelligence', icon: <TrendingUp size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports), key: 'inventory_reporting' },
-          { to: '/waste', label: 'Waste Management', icon: <Trash2 size={18} />, visible: canAccess('waste', permissions?.can_view_waste_report !== false || permissions?.can_log_waste !== false), key: 'waste' },
-          { to: '/cost-control', label: 'Cost Control & Variance', icon: <Target size={18} />, visible: canAccess('cost_control', !!permissions?.can_view_cost_control || !!permissions?.can_view_variance_financials), key: 'cost_control' }
+          { to: '/cost-control', label: 'Cost Control & Variance', icon: <Target size={18} />, visible: canAccess('cost_control', !!permissions?.can_view_cost_control || !!permissions?.can_view_variance_financials), key: 'cost_control' },
+          { to: '/waste', label: 'Waste Management', icon: <Trash2 size={18} />, visible: canAccess('waste', permissions?.can_view_waste_report !== false || permissions?.can_log_waste !== false), key: 'waste' }
+        ]
+      },
+      {
+        name: 'Finance & Concept Performance',
+        items: [
+          { to: '/finance', label: 'Central Finance Dashboard', icon: <TrendingUp size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'finance' },
+          { to: '/concept-performance/sales-analytics', label: 'Sales & Analytics', icon: <BarChart3 size={18} />, key: 'concept_sales_analytics' },
+          { to: '/finance/multi-concept?tab=dashboard', label: 'Concept Performance', icon: <Layers size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial', activeTabs: ['dashboard', 'comparison', 'channels', 'settlements', 'inventory'] },
+          { to: '/finance/multi-concept?tab=consolidated', label: 'Consolidated Financials', icon: <DollarSign size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial', activeTabs: ['consolidated', 'period_mgmt', 'reports'] },
+          { to: '/operating-profitability', label: 'Company Expenses & Store P&L', icon: <DollarSign size={18} />, visible: canAccess('finance', !!permissions?.can_view_operating_profitability || !!permissions?.can_view_finance_dashboard), key: 'operating_profitability' },
+          { to: '/cash-control', label: 'Cash Control & Banking', icon: <Coins size={18} />, visible: canAccess('cash_control', !!permissions?.can_view_cash_reconciliation || !!permissions?.can_view_settlements || !!permissions?.can_view_finance_dashboard), key: 'cash_control' },
+          { to: '/finance/shift-closing-audit', label: 'Shift Closing Audit', icon: <Shield size={18} />, visible: canAccess('cash_control', !!permissions?.can_view_cash_reconciliation || !!permissions?.can_view_finance_dashboard), key: 'shift_closing_audit' },
+          { to: '/finance/month-end-reconciliation', label: 'Month-End Reconciliation', icon: <Lock size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'month_end_reconciliation' },
+          { to: '/finance/payments', label: 'Payment Details', icon: <Coins size={18} />, visible: canAccess('payment_details', !!permissions?.can_view_finance_dashboard), key: 'payment_details' },
+          { to: '/wallets', label: 'Manage E-Wallets', icon: <Coins size={18} />, visible: canAccess('wallets', !!permissions?.can_manage_wallets), key: 'wallets' },
+          { to: '/reel-credit', label: 'Reel Credit', icon: <Receipt size={18} />, visible: canAccess('reel_credit', !!permissions?.can_view_finance_dashboard), key: 'reel_credit' }
         ]
       },
       {
         name: 'Reports',
-        items: [
-          { to: '/live-daily-report', label: 'Live Daily Transactions', icon: <Activity size={18} />, key: 'reports_live_daily' },
-          { to: '/reports/recipes', label: 'Item Recipes Report', icon: <FileSpreadsheet size={18} />, key: 'reports_recipes' },
-          { to: '/client-orders/reports', label: 'Client Orders Reports', icon: <FileText size={18} />, visible: canAccess('client_orders', !!permissions?.can_view_client_orders), key: 'client_orders' }
+        subgroups: [
+          {
+            label: 'POS & Sales',
+            items: [
+              { to: '/live-daily-report', label: 'Live Daily Transactions', icon: <Activity size={18} />, key: 'reports_live_daily' },
+              { to: '/concept-performance/sales-analytics', label: 'Sales & Analytics', icon: <BarChart3 size={18} />, key: 'concept_sales_analytics' },
+              { to: '/pos/orders-history', label: 'Order History & Channels', icon: <History size={18} />, key: 'orders_history' },
+              { to: '/client-orders/reports', label: 'Client Orders Reports', icon: <FileText size={18} />, visible: canAccess('client_orders', !!permissions?.can_view_client_orders), key: 'client_orders' },
+              { to: '/voids', label: 'Void Receipts', icon: <Receipt size={18} />, visible: canAccess('voids', !!permissions?.can_view_voids), key: 'voids' }
+            ]
+          },
+          {
+            label: 'Finance',
+            items: [
+              { to: '/finance/multi-concept?tab=consolidated', label: 'Consolidated Financials', icon: <DollarSign size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial', activeTabs: ['consolidated', 'period_mgmt', 'reports'] },
+              { to: '/finance/multi-concept?tab=dashboard', label: 'Concept Performance', icon: <Layers size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'multi_concept_financial', activeTabs: ['dashboard', 'comparison', 'channels', 'settlements', 'inventory'] },
+              { to: '/operating-profitability', label: 'Company Expenses & Store P&L', icon: <DollarSign size={18} />, visible: canAccess('finance', !!permissions?.can_view_operating_profitability || !!permissions?.can_view_finance_dashboard), key: 'operating_profitability' },
+              { to: '/finance/shift-closing-audit', label: 'Shift Closing Audit', icon: <Shield size={18} />, visible: canAccess('cash_control', !!permissions?.can_view_cash_reconciliation || !!permissions?.can_view_finance_dashboard), key: 'shift_closing_audit' },
+              { to: '/finance/payments', label: 'Payment Details', icon: <Coins size={18} />, visible: canAccess('payment_details', !!permissions?.can_view_finance_dashboard), key: 'payment_details' }
+            ]
+          },
+          {
+            label: 'Menu & Inventory',
+            items: [
+              { to: '/reports/recipes', label: 'Item Recipes Report', icon: <FileSpreadsheet size={18} />, key: 'reports_recipes' },
+              { to: '/menu-profitability', label: 'Menu Profitability', icon: <BarChart3 size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports || permissions?.can_view_menu_manual !== false), key: 'menu_profitability' },
+              { to: '/inventory-intelligence', label: 'Inventory Intelligence', icon: <TrendingUp size={18} />, visible: canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports), key: 'inventory_reporting' },
+              { to: '/cost-control', label: 'Cost Control & Variance', icon: <Target size={18} />, visible: canAccess('cost_control', !!permissions?.can_view_cost_control || !!permissions?.can_view_variance_financials), key: 'cost_control' },
+              { to: '/price-intelligence', label: 'Supplier Price Intelligence', icon: <TrendingUp size={18} />, visible: canAccess('price_intelligence', permissions?.can_view_price_intelligence !== false), key: 'price_intelligence' },
+              { to: '/waste', label: 'Waste Management', icon: <Trash2 size={18} />, visible: canAccess('waste', permissions?.can_view_waste_report !== false || permissions?.can_log_waste !== false), key: 'waste' }
+            ]
+          },
+          {
+            label: 'CRM & Administration',
+            items: [
+              { to: '/complaints/analytics', label: 'Complaints Analytics', icon: <BarChart3 size={18} />, visible: canAccess('complaints', !!permissions?.can_view_complaints), key: 'complaints' },
+              { to: '/signin-logs', label: 'Sign-In Logs', icon: <History size={18} />, visible: canAccess('signin_logs', !!permissions?.can_view_signin_logs), key: 'signin_logs' }
+            ]
+          }
         ]
       },
       {
@@ -232,10 +288,9 @@ import ConceptSelector from './components/common/ConceptSelector';
       {
         name: 'Customers & CRM',
         items: [
-          { to: '/crm', label: 'WhatsApp Live Inbox', icon: <MessageSquare size={18} />, key: 'crm_inbox' },
-          { to: '/crm/ai-assistant', label: 'NÉO AI Assistant', icon: <Bot size={18} />, key: 'crm_ai_assistant' },
+          { to: '/crm/inbox', label: 'WhatsApp Messaging', icon: <MessageSquare size={18} />, key: 'crm_inbox', activePaths: ['/crm', '/crm/inbox', '/crm/templates', '/crm/campaigns'] },
+          { to: '/crm/ai-assistant', label: 'NÉO AI Assistant', icon: <Bot size={18} />, key: 'crm_ai_assistant', activePaths: ['/crm/ai-assistant', '/crm/ai_assistant'] },
           { to: '/crm/contacts', label: 'Customer Contacts', icon: <Users size={18} />, key: 'crm_contacts' },
-          { to: '/crm/templates', label: 'Message Templates', icon: <FileText size={18} />, key: 'crm_templates' },
           { to: '/crm/loyalty', label: 'Loyalty & Promos', icon: <Gift size={18} />, key: 'crm_loyalty' },
           { to: '/crm/delivery', label: 'Delivery Pricing', icon: <Truck size={18} />, key: 'crm_delivery' },
           { to: '/complaints', label: 'Client Complaints', icon: <MessageSquare size={18} />, visible: canAccess('complaints', !!permissions?.can_view_complaints), key: 'complaints' }
@@ -257,27 +312,55 @@ import ConceptSelector from './components/common/ConceptSelector';
       }
     ];
 
-    const allVisibleItems = menuGroups.flatMap(group =>
-      group.items.filter((item: any) => {
-        if (item.visible === false) return false;
-        if (item.key && !isSectionEnabled(item.key)) return false;
-        return true;
-      })
-    );
+    const isItemVisible = (item: any) => {
+      if (item.visible === false) return false;
+      if (item.key && !isSectionEnabled(item.key)) return false;
+      return true;
+    };
 
-    const isLinkActive = (itemTo: string) => {
+    const allVisibleItems = menuGroups.flatMap(group => {
+      if (group.subgroups) {
+        return group.subgroups.flatMap((sg: any) => sg.items.filter(isItemVisible));
+      }
+      return (group.items || []).filter(isItemVisible);
+    });
+
+    const isLinkActive = (item: any) => {
+      const itemTo: string = item.to;
       if (itemTo === '/') {
         return location.pathname === '/';
       }
-      const isExactOrSub = location.pathname === itemTo || location.pathname.startsWith(itemTo + '/');
+      if (item.activePaths && Array.isArray(item.activePaths)) {
+        return item.activePaths.includes(location.pathname);
+      }
+      const [itemPath, itemQuery] = itemTo.split('?');
+      if (item.activeTabs && Array.isArray(item.activeTabs)) {
+        if (location.pathname !== itemPath) return false;
+        const currentTab = new URLSearchParams(location.search).get('tab') || 'dashboard';
+        return item.activeTabs.includes(currentTab);
+      }
+      if (itemQuery) {
+        if (location.pathname !== itemPath) return false;
+        const targetParams = new URLSearchParams(itemQuery);
+        const currentParams = new URLSearchParams(location.search);
+        for (const [k, v] of targetParams.entries()) {
+          if (currentParams.get(k) !== v) return false;
+        }
+        return true;
+      }
+
+      const isExactOrSub = location.pathname === itemPath || location.pathname.startsWith(itemPath + '/');
       if (!isExactOrSub) return false;
 
       // Avoid marking a link active if there is a more specific matching item visible in the sidebar
-      const hasMoreSpecificMatch = allVisibleItems.some(otherItem => 
-        otherItem.to !== itemTo && 
-        otherItem.to.startsWith(itemTo) && 
-        (location.pathname === otherItem.to || location.pathname.startsWith(otherItem.to + '/'))
-      );
+      const hasMoreSpecificMatch = allVisibleItems.some((otherItem: any) => {
+        const otherPath = otherItem.to.split('?')[0];
+        return (
+          otherPath !== itemPath &&
+          otherPath.startsWith(itemPath + '/') &&
+          (location.pathname === otherPath || location.pathname.startsWith(otherPath + '/'))
+        );
+      });
 
       return !hasMoreSpecificMatch;
     };
@@ -321,18 +404,20 @@ import ConceptSelector from './components/common/ConceptSelector';
         </div>
         <div className="sidebar-nav-container">
           {menuGroups.map(group => {
-            const visibleItems = group.items.filter((item: any) => {
-              if (item.visible === false) return false;
-              if (item.key && !isSectionEnabled(item.key)) return false;
-              return true;
-            });
-            if (visibleItems.length === 0) return null;
+            const visibleSubgroups = group.subgroups
+              ? group.subgroups
+                  .map((sg: any) => ({ ...sg, items: sg.items.filter(isItemVisible) }))
+                  .filter((sg: any) => sg.items.length > 0)
+              : null;
+            const visibleItems = group.items ? group.items.filter(isItemVisible) : [];
+
+            if (visibleSubgroups ? visibleSubgroups.length === 0 : visibleItems.length === 0) return null;
 
             if (group.name === 'Dashboard') {
               const item = visibleItems[0];
               return (
                 <Link
-                  key={item.to}
+                  key={`${group.name}-${item.to}`}
                   to={item.to}
                   className={`nav-link ${location.pathname === '/' ? 'active' : ''}`}
                   style={{ display: 'flex', alignItems: 'center', gap: '10px' }}
@@ -343,6 +428,31 @@ import ConceptSelector from './components/common/ConceptSelector';
             }
 
             const isCollapsed = collapsedGroups[group.name];
+
+            const renderNavItem = (item: any, keyPrefix: string) =>
+              item.externalHref ? (
+                <a
+                  key={`${keyPrefix}-${item.to}`}
+                  href={item.externalHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="nav-link nav-link-nested"
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+                >
+                  {item.icon} {item.label}
+                </a>
+              ) : (
+                <Link
+                  key={`${keyPrefix}-${item.to}`}
+                  to={item.to}
+                  className={`nav-link nav-link-nested ${
+                    isLinkActive(item) ? 'active' : ''
+                  }`}
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
+                >
+                  {item.icon} {item.label}
+                </Link>
+              );
 
             return (
               <div key={group.name} className="sidebar-group">
@@ -355,31 +465,14 @@ import ConceptSelector from './components/common/ConceptSelector';
                 </div>
                 {!isCollapsed && (
                   <div className="sidebar-group-items">
-                    {visibleItems.map((item: any) => (
-                      item.externalHref ? (
-                        <a
-                          key={item.to}
-                          href={item.externalHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="nav-link nav-link-nested"
-                          style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-                        >
-                          {item.icon} {item.label}
-                        </a>
-                      ) : (
-                        <Link
-                          key={item.to}
-                          to={item.to}
-                          className={`nav-link nav-link-nested ${
-                            isLinkActive(item.to) ? 'active' : ''
-                          }`}
-                          style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
-                        >
-                          {item.icon} {item.label}
-                        </Link>
-                      )
-                    ))}
+                    {visibleSubgroups
+                      ? visibleSubgroups.map((sg: any) => (
+                          <div key={`${group.name}-${sg.label}`}>
+                            <div className="sidebar-subgroup-label">{sg.label}</div>
+                            {sg.items.map((item: any) => renderNavItem(item, `${group.name}-${sg.label}`))}
+                          </div>
+                        ))
+                      : visibleItems.map((item: any) => renderNavItem(item, group.name))}
                   </div>
                 )}
               </div>
@@ -503,26 +596,7 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
 }
 
 function MainLayout({ user, onLogout, onUpdateUser }: { user: any; onLogout: () => void; onUpdateUser: (user: any) => void }) {
-  const isSectionEnabled = (key: string) => {
-    if (user?.role?.toLowerCase() === 'superadmin') return true;
-    if (key === 'permissions') return true;
-    if (key.startsWith('crm') || key === 'crm' || key.startsWith('reports') || key === 'reports') return true;
-    const enabledSections = user?.restaurants?.settings?.enabled_sections;
-    if (!enabledSections) return true; // Default to enabled if not configured
-    if (key === 'inventory_reporting' || key === 'cost_control' || key === 'daily_production') {
-      return enabledSections.includes('inventory_reporting') || enabledSections.includes('inventory') || enabledSections.includes('cost_control') || enabledSections.includes('daily_production') || enabledSections.includes('menu');
-    }
-    if (key === 'payment_details' || key === 'reel_credit') {
-      return enabledSections.includes(key) || enabledSections.includes('finance');
-    }
-    if (key === 'wallets') {
-      return enabledSections.includes(key) || enabledSections.includes('branch_management');
-    }
-    if (key === 'departments_sections' || key === 'salary_payments') {
-      return enabledSections.includes(key) || enabledSections.includes('employees');
-    }
-    return enabledSections.includes(key);
-  };
+  const isSectionEnabled = (key: string) => isSectionEnabledForUser(user, key);
 
   const roleLower = user.role?.toLowerCase();
   const isPrivileged = roleLower === 'admin' || roleLower === 'manager' || roleLower === 'superadmin';
@@ -739,7 +813,10 @@ function MainLayout({ user, onLogout, onUpdateUser }: { user: any; onLogout: () 
               </>
             )}
             {isSectionEnabled('cash_control') && canAccess('cash_control', !!permissions?.can_view_cash_reconciliation || !!permissions?.can_view_settlements || !!permissions?.can_view_finance_dashboard) && (
-              <Route path="/cash-control" element={<CashControlScreen user={user} permissions={permissions} />} />
+              <>
+                <Route path="/cash-control" element={<CashControlScreen user={user} permissions={permissions} />} />
+                <Route path="/finance/shift-closing-audit" element={<ShiftClosingAuditScreen user={user} permissions={permissions} />} />
+              </>
             )}
             {isSectionEnabled('payment_details') && canAccess('payment_details', !!permissions?.can_view_finance_dashboard) && (
               <Route path="/finance/payments" element={<PaymentDetailsScreen user={user} />} />
@@ -779,6 +856,18 @@ function MainLayout({ user, onLogout, onUpdateUser }: { user: any; onLogout: () 
                 element={<SupplierPriceIntelligenceScreen user={user} permissions={permissions} />} 
               />
             )}
+            {isSectionEnabled('operating_profitability') && canAccess('finance', !!permissions?.can_view_operating_profitability || !!permissions?.can_view_finance_dashboard) && (
+              <Route 
+                path="/operating-profitability" 
+                element={<StoreOperatingProfitabilityScreen user={user} permissions={permissions} />} 
+              />
+            )}
+            {isSectionEnabled('menu_profitability') && canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports || permissions?.can_view_menu_manual !== false) && (
+              <Route 
+                path="/menu-profitability" 
+                element={<MenuProfitabilityScreen user={user} permissions={permissions} />} 
+              />
+            )}
             {isSectionEnabled('inventory_reporting') && canAccess('inventory_reporting', !!permissions?.can_view_inventory || !!permissions?.can_manage_inventory || !!permissions?.can_view_reports) && (
               <>
                 <Route 
@@ -788,14 +877,6 @@ function MainLayout({ user, onLogout, onUpdateUser }: { user: any; onLogout: () 
                 <Route 
                   path="/replenishment-planning" 
                   element={<ReplenishmentPlanningScreen user={user} permissions={permissions} />} 
-                />
-                <Route 
-                  path="/menu-profitability" 
-                  element={<MenuProfitabilityScreen user={user} permissions={permissions} />} 
-                />
-                <Route 
-                  path="/operating-profitability" 
-                  element={<StoreOperatingProfitabilityScreen user={user} permissions={permissions} />} 
                 />
                 <Route 
                   path="/cost-control" 
@@ -825,6 +906,7 @@ function MainLayout({ user, onLogout, onUpdateUser }: { user: any; onLogout: () 
             <Route path="/crm/templates" element={<CrmHubScreen user={user} defaultTab="templates" />} />
             <Route path="/crm/campaigns" element={<CrmHubScreen user={user} defaultTab="campaigns" />} />
             <Route path="/crm/loyalty" element={<CrmHubScreen user={user} defaultTab="loyalty" />} />
+            <Route path="/crm/delivery" element={<CrmHubScreen user={user} defaultTab="delivery" />} />
             <Route path="/reports/recipes" element={<ItemRecipesReportScreen user={user} permissions={permissions} />} />
             <Route path="/reports" element={<Navigate to="/reports/recipes" replace />} />
             <Route path="/pos" element={<RedirectToPos />} />
@@ -930,6 +1012,13 @@ function App() {
     } catch (e) {
       console.warn('Supabase sign out error:', e);
     }
+    try {
+      const tok = sessionStorage.getItem('@flow_admin_audit_token');
+      if (tok) {
+        await supabase.rpc('revoke_shift_audit_token', { p_auth_token: tok });
+      }
+      sessionStorage.removeItem('@flow_admin_audit_token');
+    } catch {}
     setUser(null);
     localStorage.removeItem('neo_admin_user');
   };

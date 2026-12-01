@@ -440,18 +440,22 @@ export default function MultiConceptFinancialScreen({ user, permissions }: { use
         </div>
       )}
 
-      {/* Navigation Tabs */}
+      {/* Section Sub-Menu Tabs (scoped to either Concept Performance or Consolidated Financials) */}
       <div className="flex border-b border-gray-200 bg-white rounded-t-xl px-4 pt-2 gap-1 overflow-x-auto">
-        {[
-          { key: 'dashboard', label: 'Executive Dashboard', icon: <BarChart3 size={16} /> },
-          { key: 'comparison', label: 'Three-Level Concept P&L', icon: <Layers size={16} /> },
-          { key: 'channels', label: 'Product & Channel Profitability', icon: <ShoppingBag size={16} /> },
-          { key: 'settlements', label: 'Marketplace Settlements', icon: <TrendingUp size={16} /> },
-          { key: 'inventory', label: 'Working Capital & Stock', icon: <Package size={16} /> },
-          { key: 'consolidated', label: 'Consolidated Statement', icon: <DollarSign size={16} /> },
-          { key: 'period_mgmt', label: 'Period Closing & Audit', icon: <Lock size={16} /> },
-          { key: 'reports', label: 'Reports & Exports', icon: <FileText size={16} /> }
-        ].map(tab => (
+        {(['consolidated', 'period_mgmt', 'reports'].includes(activeTab)
+          ? [
+              { key: 'consolidated', label: 'Consolidated Statement', icon: <DollarSign size={16} /> },
+              { key: 'period_mgmt', label: 'Period Closing & Audit', icon: <Lock size={16} /> },
+              { key: 'reports', label: 'Reports & Exports', icon: <FileText size={16} /> }
+            ]
+          : [
+              { key: 'dashboard', label: 'Executive Dashboard', icon: <BarChart3 size={16} /> },
+              { key: 'comparison', label: 'Three-Level Concept P&L', icon: <Layers size={16} /> },
+              { key: 'channels', label: 'Product & Channel Profitability', icon: <ShoppingBag size={16} /> },
+              { key: 'settlements', label: 'Marketplace Settlements', icon: <TrendingUp size={16} /> },
+              { key: 'inventory', label: 'Working Capital & Stock', icon: <Package size={16} /> }
+            ]
+        ).map(tab => (
           <button
             key={tab.key}
             onClick={() => handleTabChange(tab.key as any)}
