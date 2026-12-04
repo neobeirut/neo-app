@@ -4,7 +4,7 @@ import { resolve } from 'path';
 
 export default defineConfig({
   plugins: [react()],
-  base: '/new/pos/',
+  base: '/pos/',
   resolve: {
     dedupe: ['react', 'react-dom']
   },
@@ -31,7 +31,7 @@ export default defineConfig({
   },
   build: {
     target: 'es2018',
-    outDir: resolve(__dirname, '../dist/new/pos'),
+    outDir: resolve(__dirname, '../dist/pos'),
     emptyOutDir: true
   }
 });

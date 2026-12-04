@@ -1,10 +1,10 @@
 {
-  "id": "/new/pos",
+  "id": "/pos",
   "name": "FLOW POS",
   "short_name": "FLOW POS",
   "description": "FLOW Point of Sale & Order Terminal",
-  "start_url": "/new/pos",
-  "scope": "/new/",
+  "start_url": "/pos",
+  "scope": "/pos",
   "display": "fullscreen",
   "display_override": ["fullscreen", "standalone", "minimal-ui"],
   "orientation": "any",

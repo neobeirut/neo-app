@@ -15,7 +15,7 @@
   "scripts": {
     "dev": "vite",
     "build:admin": "vite build",
-    "build:pos": "vite build pos-app --base /new/pos/ --outDir ../dist/new/pos && node scripts/sync-pos-routes.cjs",
+    "build:pos": "vite build pos-app --base /pos/ --outDir ../dist/pos && node scripts/sync-pos-routes.cjs",
     "build": "npm run build:admin && npm run build:pos",
     "preview": "vite preview",
     "lint": "eslint ."

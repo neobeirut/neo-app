@@ -8,7 +8,7 @@
     <meta name="description" content="FLOW POS, Waiter & KDS Terminal" />
     
     <!-- PWA Web App Manifest -->
-    <link rel="manifest" href="/new/pos/manifest.json" id="pwa-manifest" />
+    <link rel="manifest" href="/pos/manifest.json" id="pwa-manifest" />
 
     <!-- iOS / iPadOS PWA Meta Tags -->
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -107,9 +107,25 @@
       });
 
       if ('serviceWorker' in navigator) {
+        var swReloading = false;
+        navigator.serviceWorker.addEventListener('controllerchange', function() {
+          if (swReloading) return;
+          swReloading = true;
+          window.location.reload();
+        });
+
         window.addEventListener('load', function() {
-          navigator.serviceWorker.register('/sw.js').then(function(reg) {
+          navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(function(reg) {
             console.log('✅ FLOW Waiter POS Service Worker registered:', reg.scope);
+            var checkUpdate = function() {
+              try { reg.update(); } catch (e) {}
+            };
+            checkUpdate();
+            setInterval(checkUpdate, 60000);
+            document.addEventListener('visibilitychange', function() {
+              if (document.visibilityState === 'visible') checkUpdate();
+            });
+            window.addEventListener('online', checkUpdate);
           }).catch(function(err) {
             console.warn('Service Worker registration skipped or failed:', err);
           });

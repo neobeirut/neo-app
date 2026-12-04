@@ -3,17 +3,21 @@
   "outputDirectory": "dist",
   "routes": [
     { "src": "^/new/?$", "dest": "/new/index.html" },
-    { "src": "^/new/admin(/.*)?$", "dest": "/new/admin/index.html" },
-    { "src": "^/new/pos/assets/(.*)", "dest": "/new/pos/assets/$1" },
-    { "src": "^/new/(?:pos|waiter|kds)/assets/(.*)", "dest": "/new/pos/assets/$1" },
-    { "src": "^/new/waiter/manifest.json$", "dest": "/new/waiter/manifest.json" },
-    { "src": "^/new/pos/manifest.json$", "dest": "/new/pos/manifest.json" },
-    { "src": "^/new/kds/manifest.json$", "dest": "/new/kds/manifest.json" },
-    { "src": "^/new/(?:pos|waiter|kds)/([^/]+\\.(?:png|jpg|jpeg|svg|ico|json|js|css))$", "dest": "/new/pos/$1" },
-    { "src": "^/new/waiter(/.*)?$", "dest": "/new/waiter/index.html" },
-    { "src": "^/new/kds(/.*)?$", "dest": "/new/kds/index.html" },
-    { "src": "^/new/pos(/.*)?$", "dest": "/new/pos/index.html" },
-    { "src": "^/new/pos/(.*)", "dest": "/new/pos/$1" },
+    { "src": "^/new/admin(/.*)?$", "status": 308, "headers": { "Location": "/admin$1" } },
+    { "src": "^/new/pos(/.*)?$", "status": 308, "headers": { "Location": "/pos$1" } },
+    { "src": "^/new/waiter(/.*)?$", "status": 308, "headers": { "Location": "/waiter$1" } },
+    { "src": "^/new/kds(/.*)?$", "status": 308, "headers": { "Location": "/kds$1" } },
+
+    { "src": "^/pos/assets/(.*)", "dest": "/pos/assets/$1" },
+    { "src": "^/(?:pos|waiter|kds)/assets/(.*)", "dest": "/pos/assets/$1" },
+    { "src": "^/waiter/manifest.json$", "dest": "/waiter/manifest.json" },
+    { "src": "^/pos/manifest.json$", "dest": "/pos/manifest.json" },
+    { "src": "^/kds/manifest.json$", "dest": "/kds/manifest.json" },
+    { "src": "^/(?:pos|waiter|kds)/([^/]+\\.(?:png|jpg|jpeg|svg|ico|json|js|css))$", "dest": "/pos/$1" },
+    { "src": "^/waiter(/.*)?$", "dest": "/waiter/index.html" },
+    { "src": "^/kds(/.*)?$", "dest": "/kds/index.html" },
+    { "src": "^/pos(/.*)?$", "dest": "/pos/index.html" },
+    { "src": "^/pos/(.*)", "dest": "/pos/$1" },
 
     { "src": "^/icon-192x192.png$", "dest": "/icons/icon-192x192.png" },
     { "src": "^/icon-512x512.png$", "dest": "/icons/icon-512x512.png" },
@@ -34,6 +38,7 @@
     { "src": "^/flow-logo.png$", "dest": "/flow-logo.png" },
     { "src": "^/api/ai/orchestrate(/.*)?$", "dest": "/api/ai/orchestrate.js" },
     { "src": "^/api/replenishment-ai(/.*)?$", "dest": "/api/replenishment-ai.js" },
+    { "src": "^/api/mobile(?:/(.*))?$", "dest": "/api/mobile/index?__path=$1" },
     { "src": "^/api/(.*)", "dest": "https://gregarious-curiosity-production-653f.up.railway.app/api/$1" },
     { "src": "^/admin(/.*)?$", "dest": "/admin/index.html" },
     { "src": "^/login(/.*)?$", "dest": "/admin/index.html" },
@@ -59,6 +64,14 @@
     },
     {
       "source": "/admin(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Pragma", "value": "no-cache" },
+        { "key": "Expires", "value": "0" }
+      ]
+    },
+    {
+      "source": "/(pos|waiter|kds)(/?|\\/index\\.html)?",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
         { "key": "Pragma", "value": "no-cache" },

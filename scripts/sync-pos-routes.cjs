@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 
-const distPosDir = path.join(__dirname, '../dist/new/pos');
-const distWaiterDir = path.join(__dirname, '../dist/new/waiter');
-const distKdsDir = path.join(__dirname, '../dist/new/kds');
+const distPosDir = path.join(__dirname, '../dist/pos');
+const distWaiterDir = path.join(__dirname, '../dist/waiter');
+const distKdsDir = path.join(__dirname, '../dist/kds');
 const publicIconsDir = path.join(__dirname, '../public/icons');
 
 const standardIcons = [
@@ -21,17 +21,17 @@ if (fs.existsSync(path.join(distPosDir, 'index.html'))) {
   // 1. Sync Waiter POS Route
   fs.mkdirSync(distWaiterDir, { recursive: true });
   const waiterHtml = posHtml
-    .replace('/new/pos/manifest.json', '/new/waiter/manifest.json')
+    .replace('/pos/manifest.json', '/waiter/manifest.json')
     .replace(/<title>.*?<\/title>/i, '<title>FLOW Waiter POS</title>');
   fs.writeFileSync(path.join(distWaiterDir, 'index.html'), waiterHtml);
 
   const waiterManifest = {
-    id: '/new/waiter',
+    id: '/waiter',
     name: 'FLOW Waiter POS',
     short_name: 'Waiter POS',
     description: 'FLOW Waiter Order & Table Management Terminal',
-    start_url: '/new/waiter',
-    scope: '/new/waiter',
+    start_url: '/waiter',
+    scope: '/waiter',
     display: 'fullscreen',
     display_override: ['fullscreen', 'standalone', 'minimal-ui'],
     orientation: 'any',
@@ -45,17 +45,17 @@ if (fs.existsSync(path.join(distPosDir, 'index.html'))) {
   // 2. Sync KDS Route
   fs.mkdirSync(distKdsDir, { recursive: true });
   const kdsHtml = posHtml
-    .replace('/new/pos/manifest.json', '/new/kds/manifest.json')
+    .replace('/pos/manifest.json', '/kds/manifest.json')
     .replace(/<title>.*?<\/title>/i, '<title>FLOW KDS</title>');
   fs.writeFileSync(path.join(distKdsDir, 'index.html'), kdsHtml);
 
   const kdsManifest = {
-    id: '/new/kds',
+    id: '/kds',
     name: 'FLOW KDS Kitchen Screen',
     short_name: 'FLOW KDS',
     description: 'FLOW Kitchen Display System Terminal',
-    start_url: '/new/kds',
-    scope: '/new/kds',
+    start_url: '/kds',
+    scope: '/kds',
     display: 'fullscreen',
     display_override: ['fullscreen', 'standalone', 'minimal-ui'],
     orientation: 'any',
@@ -80,5 +80,5 @@ if (fs.existsSync(path.join(distPosDir, 'index.html'))) {
 
   console.log('✅ Synchronized Waiter & KDS entry points with dedicated PWA manifests and icons');
 } else {
-  console.warn('⚠️ Warning: dist/new/pos/index.html not found to sync');
+  console.warn('⚠️ Warning: dist/pos/index.html not found to sync');
 }
