@@ -77,6 +77,20 @@ export const api = {
         console.warn('Failed to hydrate user concept from restaurant settings:', e);
       }
 
+      // Issue server-verified ephemeral shift-closing audit token bound to this PIN user
+      try {
+        const { data: tokData } = await supabase.rpc('issue_shift_audit_token', {
+          p_pin: cleanPin,
+          p_restaurant_id: data.restaurant_id || restaurantId || getRestaurantId(),
+          p_email: null
+        });
+        if (tokData?.token && typeof window !== 'undefined' && window.sessionStorage) {
+          window.sessionStorage.setItem('@flow_pos_audit_token', tokData.token);
+        }
+      } catch (tokErr) {
+        console.warn('[verifyCashierPin] Audit token issuance skipped:', tokErr);
+      }
+
       return {
         success: true,
         data: {
@@ -141,6 +155,42 @@ export const api = {
     } catch (err) {
       console.warn('Exception in getExchangeRate:', err);
       return { success: true, rate: 90000 };
+    }
+  },
+
+  // System VAT Rate from Restaurant Settings / App Settings (defaults to 11%)
+  getVatRate: async (restaurantId?: string) => {
+    const rid = restaurantId || getRestaurantId();
+    try {
+      if (rid) {
+        const { data: restData, error: restErr } = await supabase
+          .from('restaurants')
+          .select('settings')
+          .eq('id', rid)
+          .maybeSingle();
+
+        if (!restErr && restData?.settings) {
+          const settings = restData.settings as any;
+          if (settings.vat_rate !== undefined && !isNaN(Number(settings.vat_rate))) {
+            return { success: true, rate: parseFloat(settings.vat_rate) };
+          }
+        }
+      }
+
+      const { data: appData, error: appErr } = await supabase
+        .from('app_settings')
+        .select('setting_value')
+        .eq('setting_key', 'vat_rate')
+        .maybeSingle();
+
+      if (!appErr && appData?.setting_value !== undefined && !isNaN(Number(appData.setting_value))) {
+        return { success: true, rate: parseFloat(appData.setting_value) };
+      }
+
+      return { success: true, rate: 11 };
+    } catch (err) {
+      console.warn('Exception in getVatRate:', err);
+      return { success: true, rate: 11 };
     }
   },
 
@@ -318,25 +368,185 @@ export const api = {
     return { success: true, data: data || [] };
   },
 
+  updateItemVat: async (itemId: string, vatEnabled: boolean) => {
+    if (!itemId) return { success: false, error: 'Missing itemId' };
+    const { error } = await supabase
+      .from('items')
+      .update({ vat: vatEnabled ? 'yes' : 'no' })
+      .eq('id', itemId);
+    if (error) {
+      console.error('Failed to update item VAT preset:', error);
+      return { success: false, error: error.message };
+    }
+    return { success: true };
+  },
+
   getOpenPurchaseOrders: async (supplierId?: string, branchId?: string) => {
     const rid = getRestaurantId();
-    let query = supabase
+
+    // 1. Formal Purchase Orders (purchase_orders)
+    let poQuery = supabase
       .from('purchase_orders')
       .select(`
         *,
         supplier:suppliers(name),
         items:purchase_order_items(*)
       `)
-      .in('status', ['APPROVED', 'ISSUED', 'PARTIALLY_RECEIVED'])
-      .order('order_date', { ascending: false });
+      .order('created_at', { ascending: false })
+      .limit(200);
 
-    if (rid) query = query.eq('restaurant_id', rid);
-    if (supplierId) query = query.eq('supplier_id', supplierId);
-    if (branchId) query = query.eq('branch_id', branchId);
+    if (rid) poQuery = poQuery.eq('restaurant_id', rid);
+    if (supplierId) poQuery = poQuery.eq('supplier_id', supplierId);
 
-    const { data, error } = await query;
-    if (error) return { success: false, error: error.message };
-    return { success: true, data: data || [] };
+    // 2. Purchasing Requests (purchasing_requests + purchasing_request_items)
+    let prQuery = supabase
+      .from('purchasing_requests')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (rid) prQuery = prQuery.eq('restaurant_id', rid);
+
+    const [poRes, prRes] = await Promise.all([poQuery, prQuery]);
+    if (poRes.error) {
+      console.error('Error loading open purchase orders:', poRes.error);
+    }
+    if (prRes.error) {
+      console.error('Error loading open purchasing requests:', prRes.error);
+    }
+
+    const PLACED_PO_STATUSES = new Set(['APPROVED', 'ISSUED', 'SENT', 'ORDERED', 'PARTIALLY_RECEIVED']);
+    const formalPos = (poRes.data || [])
+      .filter((po: any) => PLACED_PO_STATUSES.has(String(po.status || '').trim().toUpperCase()))
+      .map((po: any) => ({ ...po, _source: 'purchase_order' }));
+
+    // Only include purchasing requests once the order has actually been placed (not Submitted/Draft requests)
+    const PLACED_PR_STATUSES = new Set(['ORDERED', 'PARTIALLY_RECEIVED', 'PARTIALLY RECEIVED', 'ISSUED', 'SENT', 'APPROVED']);
+    const openPrs = (prRes.data || []).filter(
+      (pr: any) => PLACED_PR_STATUSES.has(String(pr.status || '').trim().toUpperCase())
+    );
+
+    let normalizedPrs: any[] = [];
+    if (openPrs.length > 0) {
+      const prIds = openPrs.map((pr: any) => pr.id);
+      const { data: prItemsData, error: prItemsErr } = await supabase
+        .from('purchasing_request_items')
+        .select('*')
+        .in('purchasing_request_id', prIds);
+
+      if (prItemsErr) {
+        console.error('Error loading purchasing request items:', prItemsErr);
+      }
+
+      const itemsByPrId = new Map<string, any[]>();
+      (prItemsData || []).forEach((it: any) => {
+        const list = itemsByPrId.get(it.purchasing_request_id) || [];
+        list.push(it);
+        itemsByPrId.set(it.purchasing_request_id, list);
+      });
+
+      normalizedPrs = openPrs.map((pr: any) => {
+        const rawItems = itemsByPrId.get(pr.id) || [];
+        return {
+          id: `pr:${pr.id}`,
+          _source: 'purchasing_request',
+          _purchasing_request_id: pr.id,
+          po_number: pr.purchasing_id || `PR-${String(pr.id).slice(0, 6)}`,
+          status: pr.status || 'Ordered',
+          branch_name: pr.branch || '',
+          department: pr.department || '',
+          order_date: (pr.date_ordered || pr.created_at || '').split('T')[0],
+          expected_delivery_date: null,
+          supplier_id: null,
+          created_at: pr.created_at,
+          comments: pr.comments || '',
+          items: rawItems.map((it: any) => {
+            const orderedQty = Number(it.qty_ordered) > 0 ? Number(it.qty_ordered) : (Number(it.qty_requested) || 0);
+            return {
+              id: it.id,
+              _is_pr_item: true,
+              item_id: it.item_id || null,
+              item_name: it.item_name,
+              purchase_quantity: orderedQty,
+              received_purchase_quantity: Number(it.qty_received) || 0,
+              purchase_unit: it.unit || 'Unit',
+              purchase_unit_price: Number(it.price) || 0,
+              conversion_factor: Number(it.pack_quantity) || 1,
+              base_unit: it.base_unit || it.unit || 'Unit'
+            };
+          })
+        };
+      });
+    }
+
+    const combined = [...formalPos, ...normalizedPrs];
+
+    // Prioritize Ordered/Approved/Issued/Partially Received ahead of Draft/Submitted, then current branch, then newest
+    const statusPriority = (st: string) => {
+      const s = String(st || '').trim().toUpperCase();
+      if (s === 'ORDERED' || s === 'APPROVED' || s === 'ISSUED' || s === 'SENT' || s === 'PARTIALLY_RECEIVED') return 0;
+      return 1;
+    };
+
+    combined.sort((a: any, b: any) => {
+      const pDiff = statusPriority(a.status) - statusPriority(b.status);
+      if (pDiff !== 0) return pDiff;
+      if (branchId) {
+        const bStr = String(branchId);
+        const aMatch = String(a.branch_id || '') === bStr ? 0 : 1;
+        const bMatch = String(b.branch_id || '') === bStr ? 0 : 1;
+        if (aMatch !== bMatch) return aMatch - bMatch;
+      }
+      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+    });
+
+    return { success: true, data: combined };
+  },
+
+  markPurchasingRequestReceived: async (
+    purchasingRequestId: string,
+    receivedItems: Array<{ pr_item_id?: string; quantity: number; unit_price?: number }>,
+    receivedBy: string
+  ) => {
+    try {
+      for (const item of receivedItems) {
+        if (!item.pr_item_id) continue;
+        const updatePayload: any = { qty_received: item.quantity };
+        if (item.unit_price !== undefined && item.unit_price > 0) {
+          updatePayload.price = item.unit_price;
+        }
+        await supabase
+          .from('purchasing_request_items')
+          .update(updatePayload)
+          .eq('id', item.pr_item_id);
+      }
+
+      // Check if all items in this purchasing_request now have qty_received > 0
+      const { data: allItems } = await supabase
+        .from('purchasing_request_items')
+        .select('id, qty_requested, qty_ordered, qty_received')
+        .eq('purchasing_request_id', purchasingRequestId);
+
+      const allReceived = Array.isArray(allItems) && allItems.length > 0 && allItems.every((it: any) => {
+        const expected = Number(it.qty_ordered) > 0 ? Number(it.qty_ordered) : (Number(it.qty_requested) || 0);
+        return (Number(it.qty_received) || 0) >= expected && expected > 0;
+      });
+
+      if (allReceived) {
+        await supabase
+          .from('purchasing_requests')
+          .update({
+            status: 'Received',
+            received_by: receivedBy || 'Cashier',
+            date_received: new Date().toISOString()
+          })
+          .eq('id', purchasingRequestId);
+      }
+
+      return { success: true };
+    } catch (err: any) {
+      console.error('Error updating purchasing request receipt status:', err);
+      return { success: false, error: err?.message || 'Failed to update purchasing request' };
+    }
   },
 
   getSupplierPriceLists: async (supplierId?: string) => {
