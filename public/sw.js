@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flow-admin-cache-v5';
+const CACHE_NAME = 'flow-admin-cache-v10';
 
 const PRECACHE_ASSETS = [
   '/',
@@ -77,10 +77,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 5. Navigation requests (HTML pages): Network-first with offline cache fallback
+  // 5. Navigation requests (HTML pages): Network-first (bypassing HTTP cache) with offline cache fallback
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
           if (response && response.status === 200) {
             const clone = response.clone();
@@ -97,13 +97,33 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 6. Static assets (JS, CSS, images, icons, fonts): Cache-first with stale-while-revalidate
-  const isStaticAsset =
+  // 6. JS & CSS bundles: Network-first with offline cache fallback so updates load immediately
+  const isCodeAsset =
     url.pathname.startsWith('/assets/') ||
-    url.pathname.startsWith('/icons/') ||
-    /\.(js|css|png|jpg|jpeg|svg|webp|woff2?|ttf|ico)$/i.test(url.pathname);
+    url.pathname.startsWith('/pos/assets/') ||
+    /\.(js|css)$/i.test(url.pathname);
 
-  if (isStaticAsset) {
+  if (isCodeAsset) {
+    event.respondWith(
+      fetch(request)
+        .then((networkResponse) => {
+          if (networkResponse && networkResponse.status === 200) {
+            const clone = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return networkResponse;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
+
+  // 7. Static media (images, icons, fonts): Cache-first with stale-while-revalidate
+  const isMediaAsset =
+    url.pathname.startsWith('/icons/') ||
+    /\.(png|jpg|jpeg|svg|webp|woff2?|ttf|ico)$/i.test(url.pathname);
+
+  if (isMediaAsset) {
     event.respondWith(
       caches.match(request).then((cachedResponse) => {
         const fetchPromise = fetch(request)

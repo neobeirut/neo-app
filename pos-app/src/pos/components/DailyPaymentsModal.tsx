@@ -2105,7 +2105,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-5xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden text-slate-900 animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-6xl max-h-[94vh] flex flex-col shadow-2xl overflow-hidden text-slate-900 animate-in fade-in zoom-in-95 duration-150">
         
         {/* HEADER */}
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-white flex-shrink-0">
@@ -2991,8 +2991,12 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                     No items selected. Select a Purchase Order above to auto-populate items or add manually.
                   </div>
                 ) : (
+                  <div className="space-y-2">
+                    <div className="text-[11px] text-emerald-800 bg-emerald-50/70 border border-emerald-200 rounded-xl px-3 py-1.5 font-semibold">
+                      Tip: Enter either <strong>Unit Price</strong> or row <strong>Total</strong> (incl. VAT) — entering Total automatically reverse-calculates Unit Price.
+                    </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border-collapse min-w-[840px]">
+                    <table className="w-full text-left text-xs border-collapse min-w-[820px]">
                       <thead>
                         <tr className="border-b border-slate-200 text-slate-600 font-bold">
                           <th className="py-2 px-2">Item Name</th>
@@ -3284,6 +3288,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                         </tr>
                       </tfoot>
                     </table>
+                  </div>
                   </div>
                 )}
               </div>
