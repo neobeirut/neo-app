@@ -26,8 +26,15 @@ import {
   BadgeDollarSign
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { supabase } from '../../api/supabase';
 import { getDailyPayments, deleteDailyPayment, addDailyPayment, getBranchUsers, verifyUserPin } from '../services/shiftCashBridge';
 import { SupplierInvoicesModal } from './SupplierInvoicesModal';
+import {
+  calculateLineForward,
+  calculateUnitPriceFromTotal,
+  calculateInvoiceTotals,
+  type DiscountMode
+} from '../utils/supplierInvoiceMath';
 
 interface DailyPaymentsModalProps {
   isOpen: boolean;
@@ -113,19 +120,29 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   const [invCurrency, setInvCurrency] = useState<'USD' | 'LBP'>('USD');
   const [invExchangeRate, setInvExchangeRate] = useState<string>(String(systemExchangeRate || 90000));
   const invExchangeRateNum = Number(invExchangeRate) || 0;
+  const [systemVatRate, setSystemVatRate] = useState<number>(11);
   const [invConfirmReceived, setInvConfirmReceived] = useState<boolean>(true);
   const [invPayNow, setInvPayNow] = useState<boolean>(false);
   const [invPaymentMethod, setInvPaymentMethod] = useState<string>('CASH_USD');
   const [invNotes, setInvNotes] = useState('');
+  const [invDiscountType, setInvDiscountType] = useState<DiscountMode>('%');
+  const [invDiscountValue, setInvDiscountValue] = useState<string>('');
   const [invItemSearch, setInvItemSearch] = useState('');
   const [invItems, setInvItems] = useState<Array<{
     item_id: string;
     item_name: string;
     po_item_id?: string;
+    _pr_item_id?: string;
     quantity: number | string;
     ordered_quantity?: number;
     unit: string;
     unit_price: number | string;
+    discount_type?: DiscountMode;
+    discount_value?: number | string;
+    entry_mode?: 'unit_price' | 'total';
+    line_total_input?: string;
+    vat_enabled: boolean;
+    tax_rate: number;
     conversion_factor?: number;
     base_unit?: string;
     base_quantity?: number;
@@ -232,6 +249,39 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       loadTodaysSupplierPayments(currentToday);
     }
   }, [isOpen, activeShiftDate, activeShiftName, branchName]);
+
+  // Auto-refresh open POs / Purchasing Requests when modal is open (Realtime + focus/visibility + 30s poll)
+  useEffect(() => {
+    if (!isOpen) return;
+    const refreshOpenPos = () => {
+      api.getOpenPurchaseOrders(undefined, branchId).then(poRes => {
+        if (poRes?.success && poRes.data) setOpenPurchaseOrders(poRes.data);
+      });
+    };
+
+    const channel = supabase
+      .channel(`pos_payments_po_realtime_${branchId || 'all'}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'purchase_orders' }, refreshOpenPos)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'purchasing_requests' }, refreshOpenPos)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'purchasing_request_items' }, refreshOpenPos)
+      .subscribe();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') refreshOpenPos();
+    };
+    const interval = setInterval(refreshOpenPos, 30000);
+    window.addEventListener('focus', refreshOpenPos);
+    window.addEventListener('online', refreshOpenPos);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      supabase.removeChannel(channel);
+      clearInterval(interval);
+      window.removeEventListener('focus', refreshOpenPos);
+      window.removeEventListener('online', refreshOpenPos);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isOpen, branchId]);
 
   const isInvoiceLocked = (inv: any): boolean => {
     // 1. If POS itself has no open shift, all invoices are locked
@@ -378,14 +428,16 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
   const loadMasterData = async () => {
     setLoadingMaster(true);
     try {
-      const [supRes, locRes, catRes, usersRes, splRes, rateRes, supItemsRes] = await Promise.all([
+      const [supRes, locRes, catRes, usersRes, splRes, rateRes, supItemsRes, poRes, vatRes] = await Promise.all([
         api.getSuppliers(),
         api.getInventoryLocations(),
         api.getItemCatalog(),
         getBranchUsers(restaurantId),
         api.getSupplierPriceLists(),
         api.getExchangeRate(restaurantId),
-        api.getSupplierItems()
+        api.getSupplierItems(),
+        api.getOpenPurchaseOrders(undefined, branchId),
+        api.getVatRate(restaurantId)
       ]);
       if (supRes.success && supRes.data) setSuppliers(supRes.data);
       if (locRes.success && locRes.data) {
@@ -398,6 +450,10 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
       if (usersRes?.success && usersRes?.data) setBranchUsers(usersRes.data);
       if (splRes?.success && splRes?.data) setSupplierPriceLists(splRes.data);
       if (supItemsRes?.success && supItemsRes?.data) setSupplierItems(supItemsRes.data);
+      if (poRes?.success && poRes?.data) setOpenPurchaseOrders(poRes.data);
+      if (vatRes?.success && vatRes?.rate !== undefined && !isNaN(Number(vatRes.rate))) {
+        setSystemVatRate(Number(vatRes.rate));
+      }
       if (rateRes?.success && rateRes?.rate && rateRes.rate > 0) {
         setInvExchangeRate(String(rateRes.rate));
         setPayExchangeRate(rateRes.rate);
@@ -641,7 +697,6 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
     setInvSelectedPoId('');
     setInvItems([]);
     if (!supplierId) {
-      setOpenPurchaseOrders([]);
       return;
     }
     const sup = suppliers.find(s => s.id === supplierId);
@@ -650,13 +705,11 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
     }
     try {
       const [poRes, splRes] = await Promise.all([
-        api.getOpenPurchaseOrders(supplierId, branchId),
+        api.getOpenPurchaseOrders(undefined, branchId),
         api.getSupplierPriceLists(supplierId)
       ]);
       if (poRes.success && poRes.data) {
         setOpenPurchaseOrders(poRes.data);
-      } else {
-        setOpenPurchaseOrders([]);
       }
       if (splRes.success && splRes.data) {
         // Merge with existing packaging options so we never lose universal/other options
@@ -672,36 +725,144 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
     }
   };
 
-  const handlePoSelectForInvoice = (poId: string) => {
+  // Resolve a PO / Purchasing Request item to its catalog item and linked supplier IDs
+  const resolveOrderItemMeta = (it: any) => {
+    const cleanName = String(it.item_name || '').trim().toLowerCase();
+    const matchedCatalog = catalogItems.find(
+      c => (it.item_id && c.id === it.item_id) || (cleanName && String(c.name || '').trim().toLowerCase() === cleanName)
+    );
+    const resolvedItemId = it.item_id || matchedCatalog?.id || '';
+    const linkedSupplierIds = new Set<string>();
+    if (matchedCatalog?.supplier_id) linkedSupplierIds.add(matchedCatalog.supplier_id);
+    if (resolvedItemId) {
+      supplierItems.forEach((si: any) => {
+        if (si.item_id === resolvedItemId && si.supplier_id) {
+          linkedSupplierIds.add(si.supplier_id);
+        }
+      });
+    }
+    return { matchedCatalog, resolvedItemId, linkedSupplierIds };
+  };
+
+  // Infer supplier IDs and display name for either a formal PO or a Purchasing Request
+  const getPoSupplierSummary = (po: any) => {
+    const supIds = new Set<string>();
+    if (po.supplier_id) supIds.add(po.supplier_id);
+    if (po._source === 'purchasing_request' && Array.isArray(po.items)) {
+      po.items.forEach((it: any) => {
+        const { linkedSupplierIds } = resolveOrderItemMeta(it);
+        linkedSupplierIds.forEach(sid => supIds.add(sid));
+      });
+    }
+    const supNames = Array.from(supIds)
+      .map(sid => suppliers.find(s => s.id === sid)?.name)
+      .filter(Boolean) as string[];
+    const uniqueNames = Array.from(new Set(supNames));
+    const displayName = po.supplier?.name || uniqueNames.join(', ');
+    return { supIds, uniqueNames, displayName };
+  };
+
+  const handlePoSelectForInvoice = async (poId: string) => {
     setInvSelectedPoId(poId);
     if (!poId) {
       setInvItems([]);
       return;
     }
     const po = openPurchaseOrders.find(p => p.id === poId);
-    if (!po || !po.items) return;
+    if (!po) return;
+
+    const isPr = po._source === 'purchasing_request';
+    let targetSupplierId = invSupplierId;
+
+    // Auto-select supplier from the PO (or inferred primary supplier for a Purchasing Request)
+    if (!isPr && po.supplier_id && po.supplier_id !== invSupplierId) {
+      targetSupplierId = po.supplier_id;
+    } else if (isPr && !invSupplierId) {
+      const { supIds } = getPoSupplierSummary(po);
+      if (supIds.size > 0) {
+        targetSupplierId = Array.from(supIds)[0];
+      }
+    }
+
+    if (targetSupplierId && targetSupplierId !== invSupplierId) {
+      setInvSupplierId(targetSupplierId);
+      const sup = suppliers.find(s => s.id === targetSupplierId);
+      if (sup?.default_currency) {
+        setInvCurrency(sup.default_currency === 'LBP' ? 'LBP' : 'USD');
+      }
+      try {
+        const splRes = await api.getSupplierPriceLists(targetSupplierId);
+        if (splRes.success && splRes.data) {
+          setSupplierPriceLists(prev => {
+            const map = new Map<string, any>();
+            prev.forEach(p => map.set(p.id, p));
+            splRes.data.forEach((p: any) => map.set(p.id, p));
+            return Array.from(map.values());
+          });
+        }
+      } catch (e) {
+        console.error('Error loading supplier price lists for PO:', e);
+      }
+    }
+
+    if (!po.items || !Array.isArray(po.items)) return;
+
+    // For a purchasing request when a supplier is chosen, prefer items belonging to that supplier
+    let sourceItems = po.items;
+    if (isPr && targetSupplierId) {
+      const targetSupIds = new Set<string>([targetSupplierId]);
+      if (targetSupplierId === invSupplierId) {
+        matchedSupplierIds.forEach(id => targetSupIds.add(id));
+      }
+      const matchingItems = po.items.filter((it: any) => {
+        const { linkedSupplierIds } = resolveOrderItemMeta(it);
+        return Array.from(linkedSupplierIds).some(sid => targetSupIds.has(sid));
+      });
+      if (matchingItems.length > 0) {
+        sourceItems = matchingItems;
+      }
+    }
 
     const defaultLoc = locations[0]?.id || '';
-    const newItems = po.items.map((it: any) => {
+    const newItems = sourceItems.map((it: any) => {
+      const { matchedCatalog, resolvedItemId } = resolveOrderItemMeta(it);
       const ordered = Number(it.purchase_quantity) || 0;
       const received = Number(it.received_purchase_quantity) || 0;
       const outstanding = Math.max(0, ordered - received);
-      const price = Number(it.purchase_unit_price) || 0;
-      const factor = Number(it.conversion_factor) || Number(it.base_quantity_per_purchase_unit) || 1;
-      const baseUnit = it.base_unit || it.purchase_unit || 'Unit';
-      const effectiveQty = outstanding > 0 ? outstanding : ordered;
+      const effectiveQty = outstanding > 0 ? outstanding : (ordered || 1);
+
+      // For PR items with no price set, propose default packaging & price from price lists / catalog
+      const pkgOptions = resolvedItemId ? getItemPackagingOptions(resolvedItemId) : [];
+      const defaultPkg = pkgOptions[0];
+      const rawPrice = Number(it.purchase_unit_price) || 0;
+      const price = rawPrice > 0
+        ? rawPrice
+        : (defaultPkg?.purchase_unit_price != null ? Number(defaultPkg.purchase_unit_price) : (Number(matchedCatalog?.price_usd) || 0));
+      const unit = it.purchase_unit || defaultPkg?.purchase_unit || matchedCatalog?.unit || 'Unit';
+      const factor = Number(it.conversion_factor) || Number(it.base_quantity_per_purchase_unit) || (defaultPkg?.base_quantity_per_purchase_unit != null ? Number(defaultPkg.base_quantity_per_purchase_unit) : 1);
+      const baseUnit = it.base_unit || defaultPkg?.base_unit || matchedCatalog?.base_unit || unit;
+      const presetVat = Number(it.tax_rate) > 0 || String(matchedCatalog?.vat || '').trim().toLowerCase() === 'yes' || matchedCatalog?.vat === true;
+      const lineTaxRate = presetVat ? (Number(it.tax_rate) > 0 ? Number(it.tax_rate) : systemVatRate) : 0;
 
       return {
-        item_id: it.item_id,
-        item_name: it.item_name,
-        po_item_id: it.id,
+        item_id: resolvedItemId,
+        item_name: it.item_name || matchedCatalog?.name || 'Item',
+        po_item_id: isPr ? undefined : it.id,
+        _pr_item_id: isPr ? it.id : undefined,
         quantity: effectiveQty,
         ordered_quantity: ordered,
-        unit: it.purchase_unit || 'Unit',
+        unit,
         unit_price: price,
+        discount_type: '%' as DiscountMode,
+        discount_value: '',
+        entry_mode: 'unit_price' as const,
+        line_total_input: undefined,
+        vat_enabled: presetVat,
+        tax_rate: lineTaxRate,
         conversion_factor: factor,
         base_unit: baseUnit,
         base_quantity: effectiveQty * factor,
+        packaging_option_id: defaultPkg?.id || null,
         location_id: po.destination_location_id || defaultLoc,
         total: Number((effectiveQty * price).toFixed(4))
       };
@@ -730,6 +891,19 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
     }
     return ids;
   }, [invSupplierId, suppliers]);
+
+  // Filter open POs & Purchasing Requests by selected supplier (including aliases), or show all when no supplier is selected
+  const filteredOpenPurchaseOrders = useMemo(() => {
+    if (!invSupplierId) return openPurchaseOrders;
+    return openPurchaseOrders.filter(po => {
+      if (po._source === 'purchasing_request') {
+        const { supIds } = getPoSupplierSummary(po);
+        if (supIds.size === 0) return true;
+        return Array.from(supIds).some(sid => sid === invSupplierId || matchedSupplierIds.has(sid));
+      }
+      return po.supplier_id === invSupplierId || matchedSupplierIds.has(po.supplier_id);
+    });
+  }, [openPurchaseOrders, invSupplierId, matchedSupplierIds, catalogItems, supplierItems, suppliers]);
 
   // Helper to resolve packaging options for an item, sorted so preferred/default purchase packaging comes first
   const getItemPackagingOptions = (itemId: string) => {
@@ -775,6 +949,7 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
     const price = spl?.purchase_unit_price != null ? Number(spl.purchase_unit_price) : (Number(it.price_usd) || 0);
     const factor = spl?.base_quantity_per_purchase_unit != null ? Number(spl.base_quantity_per_purchase_unit) : 1;
     const baseUnit = spl?.base_unit || it.base_unit || it.unit || unit;
+    const presetVat = String(it.vat || '').trim().toLowerCase() === 'yes' || it.vat === true;
 
     setInvItems(prev => [
       ...prev,
@@ -784,6 +959,12 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
         quantity: 1,
         unit: unit,
         unit_price: price,
+        discount_type: '%' as DiscountMode,
+        discount_value: '',
+        entry_mode: 'unit_price' as const,
+        line_total_input: undefined,
+        vat_enabled: presetVat,
+        tax_rate: presetVat ? systemVatRate : 0,
         conversion_factor: factor,
         base_unit: baseUnit,
         base_quantity: factor,
@@ -858,17 +1039,77 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
     setInvItems(prev => {
       const updated = [...prev];
       const cur = { ...updated[index], [field]: value };
-      if (field === 'quantity' || field === 'unit_price') {
-        const q = Number(cur.quantity) || 0;
-        const p = Number(cur.unit_price) || 0;
-        cur.total = Number((q * p).toFixed(4));
-        cur.base_quantity = Number((q * (Number(cur.conversion_factor) || 1)).toFixed(4));
+
+      if (field === 'vat_enabled') {
+        cur.vat_enabled = Boolean(value);
+        cur.tax_rate = cur.vat_enabled ? (Number(cur.tax_rate) > 0 ? Number(cur.tax_rate) : systemVatRate) : 0;
+        if (cur.item_id) {
+          const nextVatStr = cur.vat_enabled ? 'yes' : 'no';
+          setCatalogItems(catPrev =>
+            catPrev.map(c => (c.id === cur.item_id ? { ...c, vat: nextVatStr } : c))
+          );
+          void api.updateItemVat(cur.item_id, cur.vat_enabled);
+        }
       }
+
+      const effectiveTaxRate = cur.vat_enabled ? (Number(cur.tax_rate) || systemVatRate) : 0;
+
+      if (field === 'line_total_input') {
+        cur.entry_mode = 'total';
+        cur.line_total_input = value;
+        const rev = calculateUnitPriceFromTotal({
+          totalWithVat: value,
+          quantity: cur.quantity,
+          discountMode: cur.discount_type || '%',
+          discountValue: cur.discount_value || 0,
+          taxRate: effectiveTaxRate
+        });
+        cur.unit_price = rev.unitPrice;
+        cur.total = rev.lineNet;
+      } else if (field === 'unit_price') {
+        cur.entry_mode = 'unit_price';
+        cur.line_total_input = undefined;
+        const fwd = calculateLineForward({
+          quantity: cur.quantity,
+          unitPrice: cur.unit_price,
+          discountMode: cur.discount_type || '%',
+          discountValue: cur.discount_value || 0,
+          taxRate: effectiveTaxRate
+        });
+        cur.total = fwd.lineNet;
+      } else if (field === 'quantity' || field === 'discount_type' || field === 'discount_value' || field === 'vat_enabled') {
+        if (cur.entry_mode === 'total' && cur.line_total_input !== undefined) {
+          const rev = calculateUnitPriceFromTotal({
+            totalWithVat: cur.line_total_input,
+            quantity: cur.quantity,
+            discountMode: cur.discount_type || '%',
+            discountValue: cur.discount_value || 0,
+            taxRate: effectiveTaxRate
+          });
+          cur.unit_price = rev.unitPrice;
+          cur.total = rev.lineNet;
+        } else {
+          const fwd = calculateLineForward({
+            quantity: cur.quantity,
+            unitPrice: cur.unit_price,
+            discountMode: cur.discount_type || '%',
+            discountValue: cur.discount_value || 0,
+            taxRate: effectiveTaxRate
+          });
+          cur.total = fwd.lineNet;
+        }
+        if (field === 'quantity') {
+          const q = Number(cur.quantity) || 0;
+          cur.base_quantity = Number((q * (Number(cur.conversion_factor) || 1)).toFixed(4));
+        }
+      }
+
       if (field === 'conversion_factor') {
         const q = Number(cur.quantity) || 0;
         const f = Number(value) || 1;
         cur.base_quantity = Number((q * f).toFixed(4));
       }
+
       updated[index] = cur;
       return updated;
     });
@@ -878,9 +1119,42 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
     setInvItems(prev => prev.filter((_, idx) => idx !== index));
   };
 
-  const invoiceSubtotal = useMemo(() => {
-    return invItems.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
-  }, [invItems]);
+  const invoiceSummary = useMemo(() => {
+    let subtotal = 0;
+    let vatTotal = 0;
+    let itemDiscountTotal = 0;
+
+    invItems.forEach(it => {
+      const rate = it.vat_enabled ? (Number(it.tax_rate) || systemVatRate) : 0;
+      const calc = calculateLineForward({
+        quantity: it.quantity,
+        unitPrice: it.unit_price,
+        discountMode: it.discount_type || '%',
+        discountValue: it.discount_value || 0,
+        taxRate: rate
+      });
+      subtotal += calc.lineNet;
+      vatTotal += calc.vatAmount;
+      itemDiscountTotal += calc.discountAmount;
+    });
+
+    const totals = calculateInvoiceTotals({
+      subtotal,
+      vatTotal,
+      discountMode: invDiscountType,
+      discountValue: invDiscountValue
+    });
+
+    return {
+      ...totals,
+      itemDiscountTotal: Number(itemDiscountTotal.toFixed(4))
+    };
+  }, [invItems, systemVatRate, invDiscountType, invDiscountValue]);
+
+  const invoiceSubtotal = invoiceSummary.subtotal;
+  const invoiceVatTotal = invoiceSummary.vatTotal;
+  const invoiceDiscountAmount = invoiceSummary.discountAmount;
+  const invoiceGrandTotal = invoiceSummary.grandTotal;
 
   const handleSubmitSupplierInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -902,19 +1176,26 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
 
     try {
       const idempotencyKey = `INV-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-      const invoiceTotal = invItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+      const invoiceTotal = Number(invoiceGrandTotal.toFixed(4));
+      const selectedPoObj = openPurchaseOrders.find(p => p.id === invSelectedPoId);
+      const isPrRef = selectedPoObj?._source === 'purchasing_request';
+      const prRefTag = isPrRef && selectedPoObj?.po_number ? `[Ref: ${selectedPoObj.po_number}]` : '';
+      const finalNotes = prRefTag && !invNotes.includes(prRefTag)
+        ? (invNotes ? `${invNotes} ${prRefTag}` : prRefTag)
+        : invNotes;
+
       const payload = {
         branch_id: branchId,
         supplier_id: invSupplierId,
         invoice_number: invNumber.trim(),
         invoice_date: invDate,
         due_date: invDueDate || null,
-        purchase_order_id: invSelectedPoId || null,
+        purchase_order_id: isPrRef ? null : (invSelectedPoId || null),
         currency: invCurrency,
         exchange_rate: invCurrency === 'LBP' ? invExchangeRateNum : 1.0,
         tax_rate: 0,
-        discount_amount: 0,
-        notes: invNotes,
+        discount_amount: Number(invoiceDiscountAmount.toFixed(4)),
+        notes: finalNotes,
         user_id: cashierName,
         user_name: cashierName,
         confirm_received: invConfirmReceived,
@@ -930,10 +1211,18 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
         items: invItems.map(it => {
           const qty = Number(it.quantity) || 1;
           const factor = Number(it.conversion_factor) || 1;
+          const lineTaxRate = it.vat_enabled ? (Number(it.tax_rate) || systemVatRate) : 0;
+          const lineCalc = calculateLineForward({
+            quantity: qty,
+            unitPrice: it.unit_price,
+            discountMode: it.discount_type || '%',
+            discountValue: it.discount_value || 0,
+            taxRate: lineTaxRate
+          });
           return {
             item_id: it.item_id,
             item_name: it.item_name,
-            po_item_id: it.po_item_id || null,
+            po_item_id: isPrRef ? null : (it.po_item_id || null),
             quantity: qty,
             purchase_quantity: qty,
             unit: it.unit || 'pcs',
@@ -943,7 +1232,9 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
             base_quantity_per_purchase_unit: factor,
             base_quantity: Number((qty * factor).toFixed(4)),
             unit_price: Number(it.unit_price),
-            line_total: Number((qty * Number(it.unit_price)).toFixed(4)),
+            discount_rate: lineCalc.discountRate,
+            tax_rate: lineTaxRate,
+            line_total: lineCalc.lineNet,
             location_id: it.location_id
           };
         })
@@ -951,15 +1242,31 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
 
       const res = await api.postSupplierInvoice(payload);
       if (res && res.success) {
+        if (isPrRef && invConfirmReceived && selectedPoObj?._purchasing_request_id) {
+          await api.markPurchasingRequestReceived(
+            selectedPoObj._purchasing_request_id,
+            invItems.map(it => ({
+              pr_item_id: it._pr_item_id,
+              quantity: Number(it.quantity) || 0,
+              unit_price: Number(it.unit_price) || 0
+            })),
+            cashierName || 'Cashier'
+          );
+        }
         setSuccessMsg(`Supplier invoice ${invNumber} recorded successfully!${invConfirmReceived ? ' Stock balances updated.' : ''}${invPayNow ? ' Drawer cash deducted.' : ''}`);
         // Reset form
         setInvNumber('');
         setInvItems([]);
         setInvSelectedPoId('');
         setInvNotes('');
+        setInvDiscountValue('');
+        setInvDiscountType('%');
         setInvPayNow(false);
         loadExpensesList();
         loadTodaysInvoices();
+        api.getOpenPurchaseOrders(undefined, branchId).then(poRes => {
+          if (poRes?.success && poRes.data) setOpenPurchaseOrders(poRes.data);
+        });
         setInvoiceSubView('todays_list');
         setTimeout(() => setSuccessMsg(null), 4000);
       } else {
@@ -1567,6 +1874,11 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                       <span className="text-base font-black text-slate-900 block">
                         {currency === 'USD' ? `$${totalAmountNum.toFixed(2)}` : `${Math.round(totalAmountNum).toLocaleString()} L.L.`}
                       </span>
+                      {Number(inv.discount_amount) > 0 && (
+                        <span className="text-[10px] font-bold text-rose-600 block">
+                          Invoice Disc: -{currency === 'USD' ? `$${Number(inv.discount_amount).toFixed(2)}` : `${Math.round(Number(inv.discount_amount)).toLocaleString()} L.L.`}
+                        </span>
+                      )}
                       <span className="text-[11px] font-bold text-slate-400 block">
                         {currency === 'USD' 
                           ? `≈ ${Math.round(totalAmountNum * rate).toLocaleString()} L.L.`
@@ -1663,6 +1975,11 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                                   </td>
                                   <td className="py-1.5 text-right text-slate-700">
                                     {currency === 'USD' ? `$${Number(it.unit_price).toFixed(2)}` : `${Math.round(Number(it.unit_price)).toLocaleString()} L.L.`}
+                                    {Number(it.discount_rate) > 0 && (
+                                      <span className="block text-[10px] font-bold text-rose-600">
+                                        -{Number(it.discount_rate).toFixed(2).replace(/\.?0+$/, '')}% disc
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="py-1.5 text-right font-black text-slate-900">
                                     {currency === 'USD' ? `$${Number(it.line_total).toFixed(2)}` : `${Math.round(Number(it.line_total)).toLocaleString()} L.L.`}
@@ -1851,7 +2168,13 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('invoice')}
+            onClick={() => {
+              setActiveTab('invoice');
+              loadTodaysInvoices();
+              api.getOpenPurchaseOrders(undefined, branchId).then(poRes => {
+                if (poRes?.success && poRes.data) setOpenPurchaseOrders(poRes.data);
+              });
+            }}
             className={`py-3 px-4 text-xs font-black border-b-2 flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
               activeTab === 'invoice'
                 ? 'border-[#1e5c4f] text-[#1e5c4f] bg-emerald-50/80'
@@ -2453,20 +2776,29 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                   {/* Purchase order link */}
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
-                      Purchase Order Ref (Optional)
+                      Purchase Order Ref (Optional){filteredOpenPurchaseOrders.length > 0 ? ` (${filteredOpenPurchaseOrders.length})` : ''}
                     </label>
                     <select
                       value={invSelectedPoId}
                       onChange={(e) => handlePoSelectForInvoice(e.target.value)}
-                      disabled={!invSupplierId}
-                      className="w-full bg-white border border-slate-300 focus:border-[#1e5c4f] rounded-xl px-3 py-2 text-slate-900 text-xs font-bold outline-none shadow-xs cursor-pointer disabled:opacity-50"
+                      className="w-full bg-white border border-slate-300 focus:border-[#1e5c4f] rounded-xl px-3 py-2 text-slate-900 text-xs font-bold outline-none shadow-xs cursor-pointer"
                     >
                       <option value="">No PO (Direct Invoice)</option>
-                      {openPurchaseOrders.map(po => (
-                        <option key={po.id} value={po.id}>
-                          {po.po_number} (Due: {po.expected_delivery_date})
-                        </option>
-                      ))}
+                      {filteredOpenPurchaseOrders.map(po => {
+                        const { displayName: supName } = getPoSupplierSummary(po);
+                        const dateLabel = po.expected_delivery_date
+                          ? `Due: ${po.expected_delivery_date}`
+                          : (po.order_date ? po.order_date : '');
+                        return (
+                          <option key={po.id} value={po.id}>
+                            {po.po_number}
+                            {!invSupplierId && supName ? ` • ${supName}` : ''}
+                            {po.department ? ` • ${po.department}` : ''}
+                            {po.status ? ` [${po.status}]` : ''}
+                            {dateLabel ? ` (${dateLabel})` : ''}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
 
@@ -2660,20 +2992,39 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border-collapse min-w-[700px]">
+                    <table className="w-full text-left text-xs border-collapse min-w-[840px]">
                       <thead>
                         <tr className="border-b border-slate-200 text-slate-600 font-bold">
                           <th className="py-2 px-2">Item Name</th>
-                          <th className="py-2 px-2 w-24">Qty Recv</th>
+                          <th className="py-2 px-2 w-20">Qty Recv</th>
                           <th className="py-2 px-2 w-32">Unit / Packaging</th>
                           <th className="py-2 px-2 w-28">Unit Price ({invCurrency === 'USD' ? '$' : 'L.L.'})</th>
-                          <th className="py-2 px-2 w-36">Destination Location</th>
-                          <th className="py-2 px-2 w-28 text-right">Total ({invCurrency === 'USD' ? '$' : 'L.L.'})</th>
-                          <th className="py-2 px-2 w-10"></th>
+                          <th className="py-2 px-2 w-32">Discount</th>
+                          <th className="py-2 px-2 w-20 text-center">VAT ({systemVatRate}%)</th>
+                          <th className="py-2 px-2 w-32">Destination</th>
+                          <th className="py-2 px-2 w-32 text-right">Total ({invCurrency === 'USD' ? '$' : 'L.L.'})</th>
+                          <th className="py-2 px-2 w-8"></th>
                         </tr>
                       </thead>
                       <tbody>
-                        {invItems.map((it, idx) => (
+                        {invItems.map((it, idx) => {
+                          const lineVatRate = it.vat_enabled ? (Number(it.tax_rate) || systemVatRate) : 0;
+                          const lineCalc = calculateLineForward({
+                            quantity: it.quantity,
+                            unitPrice: it.unit_price,
+                            discountMode: it.discount_type || '%',
+                            discountValue: it.discount_value || 0,
+                            taxRate: lineVatRate
+                          });
+                          const lineVatAmt = lineCalc.vatAmount;
+                          const lineTotalWithVat = lineCalc.lineTotalWithVat;
+                          const itemDiscMode: DiscountMode = it.discount_type || '%';
+                          const totalDisplayVal = it.entry_mode === 'total'
+                            ? (it.line_total_input ?? '')
+                            : (lineTotalWithVat > 0
+                                ? (invCurrency === 'LBP' ? String(Math.round(lineTotalWithVat)) : String(Number(lineTotalWithVat.toFixed(2))))
+                                : '');
+                          return (
                           <tr key={idx} className="border-b border-slate-200 hover:bg-slate-50">
                             <td className="py-2 px-2 font-bold text-slate-900">
                               {it.item_name}
@@ -2712,22 +3063,20 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                                       const factor = Number(chosen.base_quantity_per_purchase_unit) || 1;
                                       const pPrice = Number(chosen.purchase_unit_price) || 0;
                                       handleUpdateInvoiceItem(idx, 'unit', chosen.purchase_unit);
-                                      handleUpdateInvoiceItem(idx, 'unit_price', pPrice);
                                       handleUpdateInvoiceItem(idx, 'conversion_factor', factor);
                                       handleUpdateInvoiceItem(idx, 'base_unit', chosen.base_unit || it.base_unit);
                                       handleUpdateInvoiceItem(idx, 'base_quantity', q * factor);
                                       handleUpdateInvoiceItem(idx, 'packaging_option_id', chosen.id);
-                                      handleUpdateInvoiceItem(idx, 'total', q * pPrice);
+                                      handleUpdateInvoiceItem(idx, 'unit_price', pPrice);
                                     } else {
                                       const cat = catalogItems.find(c => c.id === it.item_id);
                                       const bPrice = Number(cat?.price_usd) || 0;
                                       handleUpdateInvoiceItem(idx, 'unit', cat?.unit || 'Unit');
-                                      handleUpdateInvoiceItem(idx, 'unit_price', bPrice);
                                       handleUpdateInvoiceItem(idx, 'conversion_factor', 1);
                                       handleUpdateInvoiceItem(idx, 'base_unit', cat?.base_unit || cat?.unit || 'Unit');
                                       handleUpdateInvoiceItem(idx, 'base_quantity', q);
                                       handleUpdateInvoiceItem(idx, 'packaging_option_id', null);
-                                      handleUpdateInvoiceItem(idx, 'total', q * bPrice);
+                                      handleUpdateInvoiceItem(idx, 'unit_price', bPrice);
                                     }
                                   }}
                                   className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-900 font-bold text-xs outline-none shadow-xs cursor-pointer"
@@ -2747,12 +3096,64 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                               <input
                                 type="number"
                                 min="0"
-                                step="0.01"
+                                step="any"
                                 value={it.unit_price}
                                 onChange={(e) => handleUpdateInvoiceItem(idx, 'unit_price', sanitizeNumericInput(e.target.value))}
                                 placeholder="0.00"
-                                className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
+                                className={`w-full rounded-lg px-2 py-1 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs border ${
+                                  it.entry_mode === 'total'
+                                    ? 'bg-emerald-50/70 border-emerald-400 text-emerald-950'
+                                    : 'bg-white border-slate-300'
+                                }`}
                               />
+                              {it.entry_mode === 'total' && (
+                                <span className="block text-[9px] font-bold text-emerald-700 mt-0.5">
+                                  ⇄ Auto from total
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-2">
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={itemDiscMode === '%' ? 100 : undefined}
+                                  step="any"
+                                  value={it.discount_value ?? ''}
+                                  onChange={(e) => handleUpdateInvoiceItem(idx, 'discount_value', sanitizeNumericInput(e.target.value))}
+                                  placeholder="0"
+                                  className="w-full min-w-[48px] bg-white border border-slate-300 rounded-lg px-1.5 py-1 text-slate-900 font-mono text-xs font-bold outline-none shadow-xs"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateInvoiceItem(idx, 'discount_type', itemDiscMode === '%' ? 'amount' : '%')}
+                                  title="Toggle item discount between percentage (%) and fixed amount"
+                                  className="px-1.5 py-1 rounded-lg text-[10px] font-black border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer whitespace-nowrap"
+                                >
+                                  {itemDiscMode === '%' ? '%' : (invCurrency === 'USD' ? '$' : 'L.L.')}
+                                </button>
+                              </div>
+                              {lineCalc.discountAmount > 0 && (
+                                <span className="block text-[9px] font-bold text-rose-600 mt-0.5">
+                                  -{invCurrency === 'LBP'
+                                    ? `${Math.round(lineCalc.discountAmount).toLocaleString()} L.L.`
+                                    : `$${lineCalc.discountAmount.toFixed(2)}`}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 px-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateInvoiceItem(idx, 'vat_enabled', !it.vat_enabled)}
+                                title={it.vat_enabled ? `Remove ${lineVatRate}% VAT from this line` : `Add ${systemVatRate}% VAT to this line`}
+                                className={`px-2 py-1 rounded-lg text-[11px] font-black border transition cursor-pointer ${
+                                  it.vat_enabled
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                                    : 'bg-slate-100 text-slate-500 border-slate-300 hover:bg-slate-200'
+                                }`}
+                              >
+                                {it.vat_enabled ? `✓ ${lineVatRate}%` : '0%'}
+                              </button>
                             </td>
                             <td className="py-2 px-2">
                               <select
@@ -2766,7 +3167,27 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                               </select>
                             </td>
                             <td className="py-2 px-2 text-right font-mono font-bold text-slate-900">
-                              {invCurrency === 'LBP' ? `${Math.round(Number(it.total) || 0).toLocaleString()} L.L.` : `$${Number(it.total).toFixed(2)}`}
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                value={totalDisplayVal}
+                                onChange={(e) => handleUpdateInvoiceItem(idx, 'line_total_input', sanitizeNumericInput(e.target.value))}
+                                placeholder="0.00"
+                                title="Enter product total (incl. VAT) to reverse-calculate unit price"
+                                className={`w-full text-right rounded-lg px-2 py-1 font-mono text-xs font-black outline-none shadow-xs border ${
+                                  it.entry_mode === 'total'
+                                    ? 'bg-white border-emerald-500 ring-1 ring-emerald-500/30 text-[#1e5c4f]'
+                                    : 'bg-white border-slate-300 text-slate-900'
+                                }`}
+                              />
+                              {it.vat_enabled && lineVatAmt > 0 && (
+                                <div className="text-[10px] font-semibold text-emerald-700 mt-0.5">
+                                  +{invCurrency === 'LBP'
+                                    ? `${Math.round(lineVatAmt).toLocaleString()} L.L.`
+                                    : `$${lineVatAmt.toFixed(2)}`} VAT
+                                </div>
+                              )}
                             </td>
                             <td className="py-2 px-2 text-center">
                               <button
@@ -2778,13 +3199,86 @@ export const DailyPaymentsModal: React.FC<DailyPaymentsModalProps> = ({
                               </button>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                       <tfoot>
-                        <tr className="border-t border-slate-300 font-bold text-xs">
-                          <td colSpan={5} className="py-2.5 px-2 text-right text-slate-700">Invoice Total:</td>
-                          <td className="py-2.5 px-2 text-right font-mono text-sm text-[#1e5c4f] font-black">
+                        <tr className="border-t border-slate-200 text-xs">
+                          <td colSpan={7} className="py-1.5 px-2 text-right text-slate-600 font-semibold">
+                            Subtotal (Excl. VAT)
+                            {invoiceSummary.itemDiscountTotal > 0 && (
+                              <span className="ml-1.5 text-[10px] font-bold text-rose-600">
+                                (after -{invCurrency === 'LBP'
+                                  ? `${Math.round(invoiceSummary.itemDiscountTotal).toLocaleString()} L.L.`
+                                  : `$${invoiceSummary.itemDiscountTotal.toFixed(2)}`} item disc.)
+                              </span>
+                            )}
+                            :
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-mono text-slate-800 font-bold">
                             {invCurrency === 'LBP' ? `${Math.round(invoiceSubtotal).toLocaleString()} L.L.` : `$${invoiceSubtotal.toFixed(2)}`}
+                          </td>
+                          <td />
+                        </tr>
+                        <tr className="text-xs">
+                          <td colSpan={7} className="py-1 px-2 text-right text-slate-600 font-semibold">Total VAT:</td>
+                          <td className="py-1 px-2 text-right font-mono text-emerald-700 font-bold">
+                            {invCurrency === 'LBP' ? `${Math.round(invoiceVatTotal).toLocaleString()} L.L.` : `$${invoiceVatTotal.toFixed(2)}`}
+                          </td>
+                          <td />
+                        </tr>
+                        <tr className="text-xs border-t border-slate-200/70">
+                          <td colSpan={7} className="py-2 px-2">
+                            <div className="flex items-center justify-end gap-2">
+                              <span className="text-slate-600 font-semibold">Invoice Discount:</span>
+                              <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden bg-white shadow-2xs">
+                                <button
+                                  type="button"
+                                  onClick={() => setInvDiscountType('%')}
+                                  className={`px-2 py-1 text-[10px] font-black transition cursor-pointer ${
+                                    invDiscountType === '%'
+                                      ? 'bg-[#1e5c4f] text-white'
+                                      : 'bg-white text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  %
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setInvDiscountType('amount')}
+                                  className={`px-2 py-1 text-[10px] font-black transition cursor-pointer border-l border-slate-300 ${
+                                    invDiscountType === 'amount'
+                                      ? 'bg-[#1e5c4f] text-white'
+                                      : 'bg-white text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {invCurrency === 'USD' ? '$' : 'L.L.'}
+                                </button>
+                              </div>
+                              <input
+                                type="number"
+                                min="0"
+                                max={invDiscountType === '%' ? 100 : undefined}
+                                step="any"
+                                value={invDiscountValue}
+                                onChange={(e) => setInvDiscountValue(sanitizeNumericInput(e.target.value))}
+                                placeholder="0"
+                                className="w-24 bg-white border border-slate-300 focus:border-[#1e5c4f] rounded-lg px-2 py-1 text-right text-slate-900 font-mono text-xs font-bold outline-none shadow-2xs"
+                              />
+                            </div>
+                          </td>
+                          <td className={`py-2 px-2 text-right font-mono font-bold ${invoiceDiscountAmount > 0 ? 'text-rose-600' : 'text-slate-400'}`}>
+                            {invoiceDiscountAmount > 0 ? '-' : ''}
+                            {invCurrency === 'LBP'
+                              ? `${Math.round(invoiceDiscountAmount).toLocaleString()} L.L.`
+                              : `$${invoiceDiscountAmount.toFixed(2)}`}
+                          </td>
+                          <td />
+                        </tr>
+                        <tr className="border-t border-slate-300 font-bold text-xs">
+                          <td colSpan={7} className="py-2.5 px-2 text-right text-slate-800">Invoice Total (Incl. VAT):</td>
+                          <td className="py-2.5 px-2 text-right font-mono text-sm text-[#1e5c4f] font-black">
+                            {invCurrency === 'LBP' ? `${Math.round(invoiceGrandTotal).toLocaleString()} L.L.` : `$${invoiceGrandTotal.toFixed(2)}`}
                           </td>
                           <td />
                         </tr>

@@ -6,6 +6,19 @@ import {
 } from 'lucide-react';
 import { supplierInvoiceClientService, type SupplierInvoiceItemPayload } from '../services/supplierInvoiceClientService';
 import { supabase } from '../../api/supabase';
+import {
+  calculateLineForward,
+  calculateUnitPriceFromTotal,
+  calculateInvoiceTotals,
+  type DiscountMode
+} from '../utils/supplierInvoiceMath';
+
+type EditableSupplierInvoiceItem = SupplierInvoiceItemPayload & {
+  discount_type?: DiscountMode;
+  discount_value?: number | string;
+  entry_mode?: 'unit_price' | 'total';
+  line_total_input?: string;
+};
 
 interface SupplierInvoicesModalProps {
   isOpen: boolean;
@@ -53,7 +66,8 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
   const [systemExchangeRate, setSystemExchangeRate] = useState<number>(0);
   const [isExchangeRateOverridden, setIsExchangeRateOverridden] = useState<boolean>(false);
   const [subtotal, setSubtotal] = useState<number>(0);
-  const [discountAmount, setDiscountAmount] = useState<number>(0);
+  const [discountType, setDiscountType] = useState<DiscountMode>('amount');
+  const [discountValue, setDiscountValue] = useState<string>('');
   const [notes, setNotes] = useState('');
 
   // Document upload & preview
@@ -64,7 +78,7 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Line items
-  const [items, setItems] = useState<SupplierInvoiceItemPayload[]>([]);
+  const [items, setItems] = useState<EditableSupplierInvoiceItem[]>([]);
 
   // Receiving & Override
   const [confirmPhysicalReceiving, setConfirmPhysicalReceiving] = useState(false);
@@ -148,11 +162,14 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
 
       const { data: pos } = await supabase
         .from('purchase_orders')
-        .select('id, po_number, total_cost, expected_delivery_date, status')
+        .select('id, po_number, total_cost, total_amount, expected_delivery_date, status')
         .eq('supplier_id', sId)
-        .in('status', ['APPROVED', 'ORDERED', 'PARTIALLY_RECEIVED'])
-        .order('created_at', { ascending: false });
-      if (pos) setOpenPurchaseOrders(pos);
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (pos) {
+        const PLACED = new Set(['APPROVED', 'ISSUED', 'SENT', 'ORDERED', 'PARTIALLY_RECEIVED']);
+        setOpenPurchaseOrders(pos.filter((p: any) => PLACED.has(String(p.status || '').trim().toUpperCase())));
+      }
     } catch (err) {
       console.error('Failed to load supplier info:', err);
     }
@@ -164,24 +181,33 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
     let calcVat = 0;
 
     items.forEach(item => {
-      const lineNet = (Number(item.invoiced_quantity) || 0) * (Number(item.unit_price) || 0) * (1 - (Number(item.discount_rate) || 0) / 100);
-      const vat = lineNet * ((Number(item.tax_rate) || 0) / 100);
-      calcSubtotal += lineNet;
-      calcVat += vat;
+      const calc = calculateLineForward({
+        quantity: item.invoiced_quantity,
+        unitPrice: item.unit_price,
+        discountMode: item.discount_type || '%',
+        discountValue: item.discount_value !== undefined ? item.discount_value : (item.discount_rate || 0),
+        taxRate: item.tax_rate || 0
+      });
+      calcSubtotal += calc.lineNet;
+      calcVat += calc.vatAmount;
     });
 
-    const netSubtotal = Math.max(0, calcSubtotal - Number(discountAmount || 0));
-    const grandTotal = netSubtotal + calcVat;
+    const invTotals = calculateInvoiceTotals({
+      subtotal: calcSubtotal,
+      vatTotal: calcVat,
+      discountMode: discountType,
+      discountValue
+    });
 
     return {
-      subtotal: Number(calcSubtotal.toFixed(2)),
-      discount: Number(discountAmount || 0),
-      vatTotal: Number(calcVat.toFixed(2)),
-      totalAmount: Number(grandTotal.toFixed(2)),
-      totalAmountUsd: currency === 'USD' ? grandTotal : grandTotal / (exchangeRate || 1),
-      totalAmountLbp: currency === 'LBP' ? grandTotal : grandTotal * (exchangeRate || systemExchangeRate || 90000)
+      subtotal: Number(invTotals.subtotal.toFixed(2)),
+      discount: Number(invTotals.discountAmount.toFixed(2)),
+      vatTotal: Number(invTotals.vatTotal.toFixed(2)),
+      totalAmount: Number(invTotals.grandTotal.toFixed(2)),
+      totalAmountUsd: currency === 'USD' ? invTotals.grandTotal : invTotals.grandTotal / (exchangeRate || 1),
+      totalAmountLbp: currency === 'LBP' ? invTotals.grandTotal : invTotals.grandTotal * (exchangeRate || systemExchangeRate || 90000)
     };
-  }, [items, discountAmount, currency, exchangeRate]);
+  }, [items, discountType, discountValue, currency, exchangeRate, systemExchangeRate]);
 
   // Handle Document Upload
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -307,7 +333,8 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
       setInvoiceDate(invDate);
       setCurrency(invCurr);
       setExchangeRate(exRate);
-      setDiscountAmount(Number(discAmt) || 0);
+      setDiscountType('amount');
+      setDiscountValue(Number(discAmt) > 0 ? String(Number(discAmt)) : '');
       if (processedItems.length > 0) {
         setItems(processedItems);
       }
@@ -354,6 +381,10 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
         purchase_unit: 'kg',
         unit_price: 0,
         discount_rate: 0,
+        discount_type: '%',
+        discount_value: '',
+        entry_mode: 'unit_price',
+        line_total_input: undefined,
         tax_rate: 0,
         vat_amount: 0,
         line_total: 0,
@@ -371,16 +402,59 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
     const updated = [...items];
     const item = { ...updated[index], [field]: value };
 
-    // Recompute line math
-    if (['invoiced_quantity', 'unit_price', 'discount_rate', 'tax_rate'].includes(field)) {
-      const qty = Number(item.invoiced_quantity) || 0;
-      const price = Number(item.unit_price) || 0;
-      const disc = Number(item.discount_rate) || 0;
-      const taxRate = Number(item.tax_rate) || 0;
-      const net = qty * price * (1 - disc / 100);
-      const vat = net * (taxRate / 100);
-      item.vat_amount = Number(vat.toFixed(4));
-      item.line_total = Number((net + vat).toFixed(4));
+    // Recompute line math (forward or reverse)
+    if (field === 'line_total_input') {
+      item.entry_mode = 'total';
+      item.line_total_input = value;
+      const rev = calculateUnitPriceFromTotal({
+        totalWithVat: value,
+        quantity: item.invoiced_quantity,
+        discountMode: item.discount_type || '%',
+        discountValue: item.discount_value !== undefined ? item.discount_value : (item.discount_rate || 0),
+        taxRate: item.tax_rate || 0
+      });
+      item.unit_price = rev.unitPrice;
+      item.discount_rate = rev.discountRate;
+      item.vat_amount = rev.vatAmount;
+      item.line_total = rev.lineTotalWithVat;
+    } else if (field === 'unit_price') {
+      item.entry_mode = 'unit_price';
+      item.line_total_input = undefined;
+      const fwd = calculateLineForward({
+        quantity: item.invoiced_quantity,
+        unitPrice: item.unit_price,
+        discountMode: item.discount_type || '%',
+        discountValue: item.discount_value !== undefined ? item.discount_value : (item.discount_rate || 0),
+        taxRate: item.tax_rate || 0
+      });
+      item.discount_rate = fwd.discountRate;
+      item.vat_amount = fwd.vatAmount;
+      item.line_total = fwd.lineTotalWithVat;
+    } else if (['invoiced_quantity', 'discount_rate', 'discount_type', 'discount_value', 'tax_rate'].includes(field)) {
+      if (item.entry_mode === 'total' && item.line_total_input !== undefined) {
+        const rev = calculateUnitPriceFromTotal({
+          totalWithVat: item.line_total_input,
+          quantity: item.invoiced_quantity,
+          discountMode: item.discount_type || '%',
+          discountValue: item.discount_value !== undefined ? item.discount_value : (item.discount_rate || 0),
+          taxRate: item.tax_rate || 0
+        });
+        item.unit_price = rev.unitPrice;
+        item.discount_rate = rev.discountRate;
+        item.vat_amount = rev.vatAmount;
+        item.line_total = rev.lineTotalWithVat;
+      } else {
+        const fwd = calculateLineForward({
+          quantity: item.invoiced_quantity,
+          unitPrice: item.unit_price,
+          discountMode: item.discount_type || '%',
+          discountValue: item.discount_value !== undefined ? item.discount_value : (item.discount_rate || 0),
+          taxRate: item.tax_rate || 0
+        });
+        item.discount_rate = fwd.discountRate;
+        item.vat_amount = fwd.vatAmount;
+        item.line_total = fwd.lineTotalWithVat;
+      }
     }
 
     // Recompute base quantity on packaging change
@@ -532,6 +606,8 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
     setActiveDraftId(null);
     setSupplierId('');
     setInvoiceNumber('');
+    setDiscountType('amount');
+    setDiscountValue('');
     setItems([]);
     setDocumentUrl(null);
     setDocumentFile(null);
@@ -713,7 +789,13 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                                   setInvoiceNumber(details.invoice_number);
                                   setInvoiceDate(details.invoice_date);
                                   setCurrency(details.invoice_currency || 'USD');
-                                  setItems(details.items || []);
+                                  setDiscountType('amount');
+                                  setDiscountValue(Number(details.discount_amount) > 0 ? String(Number(details.discount_amount)) : '');
+                                  setItems((details.items || []).map((it: any) => ({
+                                    ...it,
+                                    discount_type: '%' as DiscountMode,
+                                    discount_value: Number(it.discount_rate) > 0 ? String(Number(it.discount_rate)) : ''
+                                  })));
                                   setDocumentUrl(details.attachment_url || null);
                                   setViewMode('editor');
                                 } else {
@@ -948,6 +1030,7 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                           <th className="py-2 px-2">Extracted Desc / SKU</th>
                           <th className="py-2 px-2 text-center">Invoiced Qty</th>
                           <th className="py-2 px-2 text-center">Unit Price</th>
+                          <th className="py-2 px-2 text-center">Discount</th>
                           <th className="py-2 px-2 text-center">VAT Rate</th>
                           <th className="py-2 px-2 text-center">Packaging &rarr; Base Qty</th>
                           <th className="py-2 px-2 text-right">Line Total</th>
@@ -957,12 +1040,19 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                       <tbody className="divide-y divide-slate-800/60">
                         {items.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="py-8 text-center text-slate-500 font-bold">
+                            <td colSpan={9} className="py-8 text-center text-slate-500 font-bold">
                               No line items yet. Upload a document or click "+ Add Item".
                             </td>
                           </tr>
                         ) : (
-                          items.map((item, idx) => (
+                          items.map((item, idx) => {
+                            const itemDiscMode: DiscountMode = item.discount_type || '%';
+                            const totalDisplayVal = item.entry_mode === 'total'
+                              ? (item.line_total_input ?? '')
+                              : (Number(item.line_total || 0) > 0
+                                  ? (currency === 'LBP' ? String(Math.round(Number(item.line_total))) : String(Number(Number(item.line_total).toFixed(2))))
+                                  : '');
+                            return (
                             <tr key={idx} className="hover:bg-slate-900/60 transition">
                               <td className="py-2 px-2 min-w-[160px]">
                                 <select
@@ -1005,8 +1095,37 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                                   step="any"
                                   value={item.unit_price || ''}
                                   onChange={(e) => handleUpdateItem(idx, 'unit_price', e.target.value)}
-                                  className="w-full text-center bg-slate-900 border border-slate-700 rounded-lg px-1 py-1 text-xs font-black text-white outline-none"
+                                  className={`w-full text-center bg-slate-900 border rounded-lg px-1 py-1 text-xs font-black outline-none ${
+                                    item.entry_mode === 'total'
+                                      ? 'border-emerald-500/80 text-emerald-300'
+                                      : 'border-slate-700 text-white'
+                                  }`}
                                 />
+                                {item.entry_mode === 'total' && (
+                                  <span className="block text-[9px] font-bold text-emerald-400 mt-0.5">⇄ Auto</span>
+                                )}
+                              </td>
+
+                              <td className="py-2 px-2 w-28 text-center">
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max={itemDiscMode === '%' ? 100 : undefined}
+                                    step="any"
+                                    value={item.discount_value ?? (item.discount_rate ? String(item.discount_rate) : '')}
+                                    placeholder="0"
+                                    onChange={(e) => handleUpdateItem(idx, 'discount_value', e.target.value)}
+                                    className="w-full text-center bg-slate-900 border border-slate-700 rounded-lg px-1 py-1 text-xs font-black text-white outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateItem(idx, 'discount_type', itemDiscMode === '%' ? 'amount' : '%')}
+                                    className="px-1.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-black text-slate-200 cursor-pointer"
+                                  >
+                                    {itemDiscMode === '%' ? '%' : (currency === 'LBP' ? 'L.L.' : '$')}
+                                  </button>
+                                </div>
                               </td>
 
                               <td className="py-2 px-2 w-20 text-center">
@@ -1038,8 +1157,21 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                                 </div>
                               </td>
 
-                              <td className="py-2 px-2 text-right font-black text-amber-400">
-                                ${Number(item.line_total || 0).toFixed(2)}
+                              <td className="py-2 px-2 w-28 text-right">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  value={totalDisplayVal}
+                                  placeholder="0.00"
+                                  onChange={(e) => handleUpdateItem(idx, 'line_total_input', e.target.value)}
+                                  title="Enter product total (incl. VAT) to reverse-calculate unit price"
+                                  className={`w-full text-right bg-slate-900 border rounded-lg px-2 py-1 text-xs font-black outline-none ${
+                                    item.entry_mode === 'total'
+                                      ? 'border-emerald-500 text-emerald-400'
+                                      : 'border-slate-700 text-amber-400'
+                                  }`}
+                                />
                               </td>
 
                               <td className="py-2 px-1 text-center">
@@ -1052,7 +1184,8 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                                 </button>
                               </td>
                             </tr>
-                          ))
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -1083,7 +1216,7 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                   </div>
 
                   {/* Summary math */}
-                  <div className="text-right space-y-1 text-xs">
+                  <div className="text-right space-y-1.5 text-xs">
                     <div className="text-slate-400">
                       Subtotal: <b className="text-slate-200">
                         {currency === 'LBP' ? `${totals.subtotal.toLocaleString()} L.L.` : `$${totals.subtotal.toFixed(2)}`}
@@ -1093,6 +1226,44 @@ export const SupplierInvoicesModal: React.FC<SupplierInvoicesModalProps> = ({
                       VAT Total: <b className="text-slate-200">
                         {currency === 'LBP' ? `${totals.vatTotal.toLocaleString()} L.L.` : `$${totals.vatTotal.toFixed(2)}`}
                       </b>
+                    </div>
+                    <div className="flex items-center justify-end gap-2 text-slate-400">
+                      <span>Discount:</span>
+                      <div className="inline-flex rounded-lg border border-slate-700 overflow-hidden bg-slate-900">
+                        <button
+                          type="button"
+                          onClick={() => setDiscountType('%')}
+                          className={`px-2 py-0.5 text-[10px] font-black cursor-pointer ${
+                            discountType === '%' ? 'bg-[#1e5c4f] text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          %
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDiscountType('amount')}
+                          className={`px-2 py-0.5 text-[10px] font-black border-l border-slate-700 cursor-pointer ${
+                            discountType === 'amount' ? 'bg-[#1e5c4f] text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {currency === 'LBP' ? 'L.L.' : '$'}
+                        </button>
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        max={discountType === '%' ? 100 : undefined}
+                        step="any"
+                        value={discountValue}
+                        onChange={(e) => setDiscountValue(e.target.value)}
+                        placeholder="0"
+                        className="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-0.5 text-right text-white font-mono text-xs font-bold outline-none"
+                      />
+                      {totals.discount > 0 && (
+                        <b className="text-rose-400">
+                          -{currency === 'LBP' ? `${totals.discount.toLocaleString()} L.L.` : `$${totals.discount.toFixed(2)}`}
+                        </b>
+                      )}
                     </div>
                     <div className="text-base font-black text-emerald-400">
                       Total: {currency === 'LBP' ? `${totals.totalAmount.toLocaleString()} L.L.` : `$${totals.totalAmount.toFixed(2)}`}
