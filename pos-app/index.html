@@ -52,35 +52,55 @@
           }
         } catch (e) {}
 
-        // Global Error Display Overlay for Mobile Debugging
-        window.addEventListener('error', function(e) {
+        // Global Error Display Overlay for Mobile Debugging (opt-in via ?debug=1)
+        var isDebugOverlayEnabled = function() {
           try {
-            var b = document.getElementById('safari-debug-banner');
-            if (!b) {
-              b = document.createElement('div');
-              b.id = 'safari-debug-banner';
-              b.style = 'position:fixed;top:0;left:0;right:0;bottom:0;background:#1a0505;color:#ff9999;padding:24px;z-index:9999999;font-family:monospace;font-size:13px;overflow:auto;line-height:1.6;border:4px solid #ff4444;';
-              document.documentElement.appendChild(b);
-            }
-            b.innerHTML += '<h3 style="color:#ff4444;margin:0 0 8px 0;font-size:16px;">⚠️ Startup Error:</h3>' +
+            return window.location.search.indexOf('debug=1') !== -1 || localStorage.getItem('flow_debug_overlay') === '1';
+          } catch (e) {
+            return false;
+          }
+        };
+
+        var getOrCreateDebugBanner = function() {
+          var b = document.getElementById('safari-debug-banner');
+          if (!b) {
+            b = document.createElement('div');
+            b.id = 'safari-debug-banner';
+            b.style = 'position:fixed;top:0;left:0;right:0;bottom:0;background:#1a0505;color:#ff9999;padding:24px;z-index:9999999;font-family:monospace;font-size:13px;overflow:auto;line-height:1.6;border:4px solid #ff4444;';
+            var closeBtn = document.createElement('button');
+            closeBtn.textContent = 'Dismiss';
+            closeBtn.style = 'position:sticky;top:0;float:right;background:#ff4444;color:#fff;border:none;padding:6px 12px;border-radius:4px;cursor:pointer;font-family:monospace;font-weight:bold;';
+            closeBtn.onclick = function() { b.remove(); };
+            b.appendChild(closeBtn);
+            document.documentElement.appendChild(b);
+          }
+          return b;
+        };
+
+        window.addEventListener('error', function(e) {
+          if (!isDebugOverlayEnabled()) return;
+          try {
+            var b = getOrCreateDebugBanner();
+            b.insertAdjacentHTML('beforeend', '<h3 style="color:#ff4444;margin:0 0 8px 0;font-size:16px;">⚠️ Startup Error:</h3>' +
               '<div><strong>Message:</strong> ' + (e.message || e) + '</div>' +
               '<div><strong>File:</strong> ' + (e.filename || '') + ':' + (e.lineno || '') + '</div>' +
-              '<pre style="background:#2b0a0a;padding:10px;border-radius:6px;overflow:auto;margin-top:8px;">' + (e.error && e.error.stack ? e.error.stack : 'No stack trace') + '</pre><hr style="border-color:#551111;margin:16px 0;" />';
+              '<pre style="background:#2b0a0a;padding:10px;border-radius:6px;overflow:auto;margin-top:8px;">' + (e.error && e.error.stack ? e.error.stack : 'No stack trace') + '</pre><hr style="border-color:#551111;margin:16px 0;" />');
           } catch (err) {}
         });
 
         window.addEventListener('unhandledrejection', function(e) {
           try {
-            var b = document.getElementById('safari-debug-banner');
-            if (!b) {
-              b = document.createElement('div');
-              b.id = 'safari-debug-banner';
-              b.style = 'position:fixed;top:0;left:0;right:0;bottom:0;background:#1a0505;color:#ff9999;padding:24px;z-index:9999999;font-family:monospace;font-size:13px;overflow:auto;line-height:1.6;border:4px solid #ff4444;';
-              document.documentElement.appendChild(b);
-            }
             var r = e.reason;
-            b.innerHTML += '<h3 style="color:#ffaa44;margin:0 0 8px 0;font-size:16px;">⚠️ Unhandled Rejection:</h3>' +
-              '<pre style="background:#2b0a0a;padding:10px;border-radius:6px;overflow:auto;margin-top:8px;">' + (r && r.stack ? r.stack : (r && r.message ? r.message : r)) + '</pre><hr style="border-color:#551111;margin:16px 0;" />';
+            var msg = r && r.message ? String(r.message) : String(r || '');
+            // Ignore expected offline / service-worker update fetch errors
+            if (msg.indexOf('Failed to update a ServiceWorker') !== -1 || (!navigator.onLine && /Failed to fetch|NetworkError|Load failed/i.test(msg))) {
+              e.preventDefault();
+              return;
+            }
+            if (!isDebugOverlayEnabled()) return;
+            var b = getOrCreateDebugBanner();
+            b.insertAdjacentHTML('beforeend', '<h3 style="color:#ffaa44;margin:0 0 8px 0;font-size:16px;">⚠️ Unhandled Rejection:</h3>' +
+              '<pre style="background:#2b0a0a;padding:10px;border-radius:6px;overflow:auto;margin-top:8px;">' + (r && r.stack ? r.stack : (r && r.message ? r.message : r)) + '</pre><hr style="border-color:#551111;margin:16px 0;" />');
           } catch (err) {}
         });
       })();
@@ -118,7 +138,12 @@
           navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(function(reg) {
             console.log('✅ FLOW Waiter POS Service Worker registered:', reg.scope);
             var checkUpdate = function() {
-              try { reg.update(); } catch (e) {}
+              if (!navigator.onLine) return;
+              try {
+                Promise.resolve(reg.update()).catch(function() {
+                  // Ignore offline / transient SW update fetch errors
+                });
+              } catch (e) {}
             };
             checkUpdate();
             setInterval(checkUpdate, 60000);
