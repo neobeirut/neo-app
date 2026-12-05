@@ -2133,7 +2133,7 @@ CREATE POLICY "Enable write access for all authenticated users" ON public.item_d
                       <div>
                         <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>Min Qty (MOQ)</label>
                         <input
-                          type="number"
+                          type="number" step="any"
                           value={quoteForm.moq}
                           onChange={(e) => setQuoteForm({ ...quoteForm, moq: e.target.value })}
                           placeholder="1"

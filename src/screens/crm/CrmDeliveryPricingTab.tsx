@@ -222,7 +222,7 @@ export default function CrmDeliveryPricingTab() {
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>Min Distance (km)</label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     min="0"
                     required
                     value={formData.min_distance_km ?? 0}
@@ -235,7 +235,7 @@ export default function CrmDeliveryPricingTab() {
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>Max Distance (km)</label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     min="0.1"
                     required
                     value={formData.max_distance_km ?? 5}
@@ -249,7 +249,7 @@ export default function CrmDeliveryPricingTab() {
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>Delivery Fee ($)</label>
                 <input
                   type="number"
-                  step="0.1"
+                  step="any"
                   min="0"
                   required
                   value={formData.delivery_cost ?? 2.5}

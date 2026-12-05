@@ -692,7 +692,7 @@ export default function EmployeeFormScreen({ user }: { user?: any }) {
           {salaryType === 'Monthly' ? (
             <div>
               <label style={labelStyle}>Basic Salary ($)</label>
-              <input type="number" style={inputStyle} value={basicSalary} onChange={e => setBasicSalary(e.target.value)} />
+              <input type="number" step="any" style={inputStyle} value={basicSalary} onChange={e => setBasicSalary(e.target.value)} />
             </div>
           ) : (
             <div>
@@ -703,7 +703,7 @@ export default function EmployeeFormScreen({ user }: { user?: any }) {
           
           <div>
             <label style={labelStyle}>Transportation ($)</label>
-            <input type="number" style={inputStyle} value={transportation} onChange={e => setTransportation(e.target.value)} />
+            <input type="number" step="any" style={inputStyle} value={transportation} onChange={e => setTransportation(e.target.value)} />
           </div>
           
           <div>

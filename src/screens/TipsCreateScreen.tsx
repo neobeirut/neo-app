@@ -238,15 +238,15 @@ export default function TipsCreateScreen() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px' }}>
             <div>
               <label style={{ fontSize: '12px', fontWeight: 600 }}>Cash ($)</label>
-              <input type="number" style={inputStyle} value={cashTips} onChange={e => setCashTips(e.target.value)} placeholder="0.00" />
+              <input type="number" step="any" style={inputStyle} value={cashTips} onChange={e => setCashTips(e.target.value)} placeholder="0.00" />
             </div>
             <div>
               <label style={{ fontSize: '12px', fontWeight: 600 }}>Card ($)</label>
-              <input type="number" style={inputStyle} value={cardTips} onChange={e => setCardTips(e.target.value)} placeholder="0.00" />
+              <input type="number" step="any" style={inputStyle} value={cardTips} onChange={e => setCardTips(e.target.value)} placeholder="0.00" />
             </div>
             <div>
               <label style={{ fontSize: '12px', fontWeight: 600 }}>Other ($)</label>
-              <input type="number" style={inputStyle} value={otherTips} onChange={e => setOtherTips(e.target.value)} placeholder="0.00" />
+              <input type="number" step="any" style={inputStyle} value={otherTips} onChange={e => setOtherTips(e.target.value)} placeholder="0.00" />
             </div>
           </div>
           <div style={{ marginTop: '16px', fontSize: '16px', fontWeight: 700, textAlign: 'right' }}>

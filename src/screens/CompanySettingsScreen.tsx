@@ -438,7 +438,7 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
                 </label>
                 <div className="relative">
                   <input
-                    type="number"
+                    type="number" step="any"
                     inputMode="numeric"
                     value={exchangeRate}
                     onChange={(e) => setExchangeRate(Number(e.target.value) || 0)}
@@ -461,7 +461,7 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
                   </label>
                   <div className="relative">
                     <input
-                      type="number"
+                      type="number" step="any"
                       inputMode="numeric"
                       value={vatRate}
                       onChange={(e) => setVatRate(Number(e.target.value) || 0)}

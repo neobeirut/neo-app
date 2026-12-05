@@ -773,7 +773,7 @@ export default function OrdersScreen({ user }: { user: any }) {
                               {selectedOrder.status === 'Submitted' && (
                                 <td style={{ padding: '8px 14px', textAlign: 'right' }}>
                                   <input 
-                                    type="number"
+                                    type="number" step="any"
                                     style={{ width: '80px', height: '32px', textAlign: 'right', padding: '4px 8px' }}
                                     value={item.inputQty}
                                     min="0"
@@ -795,7 +795,7 @@ export default function OrdersScreen({ user }: { user: any }) {
                               {selectedOrder.status === 'Sent' && (
                                 <td style={{ padding: '8px 14px', textAlign: 'right' }}>
                                   <input 
-                                    type="number"
+                                    type="number" step="any"
                                     style={{ width: '80px', height: '32px', textAlign: 'right', padding: '4px 8px' }}
                                     value={item.inputQty}
                                     min="0"

@@ -303,7 +303,7 @@ export default function TipsScreen() {
                                 </label>
                                 <input 
                                   type="number" 
-                                  step="0.5"
+                                  step="any"
                                   min="0"
                                   style={inputStyle} 
                                   value={floorFactor} 
@@ -316,7 +316,7 @@ export default function TipsScreen() {
                                 </label>
                                 <input 
                                   type="number" 
-                                  step="0.5"
+                                  step="any"
                                   min="0"
                                   style={inputStyle} 
                                   value={kitchenFactor} 
@@ -346,7 +346,7 @@ export default function TipsScreen() {
                       </div>
                       <div>
                         <label style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px', display: 'block' }}>Standard Shift (Hours)</label>
-                        <input type="number" style={inputStyle} value={s.standard_shift_hours || '9'} onChange={e => updateSetting(idx, 'standard_shift_hours', e.target.value)} />
+                        <input type="number" step="any" style={inputStyle} value={s.standard_shift_hours || '9'} onChange={e => updateSetting(idx, 'standard_shift_hours', e.target.value)} />
                       </div>
                     </div>
                     
@@ -506,13 +506,13 @@ export default function TipsScreen() {
                               <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>{e.position}</div>
                             </td>
                             <td style={tdStyle}>
-                              <input type="number" style={{...inputStyle, width: '80px'}} value={e.default_daily_hours || ''} onChange={ev => updateEmpField(e.employee_id, 'default_daily_hours', ev.target.value)} />
+                              <input type="number" step="any" style={{...inputStyle, width: '80px'}} value={e.default_daily_hours || ''} onChange={ev => updateEmpField(e.employee_id, 'default_daily_hours', ev.target.value)} />
                             </td>
                             <td style={tdStyle}>
                               <input type="number" style={{...inputStyle, width: '80px'}} value={e.working_days_per_week || ''} onChange={ev => updateEmpField(e.employee_id, 'working_days_per_week', ev.target.value)} />
                             </td>
                             <td style={tdStyle}>
-                              <input type="number" step="0.1" style={{...inputStyle, width: '80px'}} value={e.tip_factor || ''} onChange={ev => updateEmpField(e.employee_id, 'tip_factor', ev.target.value)} />
+                              <input type="number" step="any" style={{...inputStyle, width: '80px'}} value={e.tip_factor || ''} onChange={ev => updateEmpField(e.employee_id, 'tip_factor', ev.target.value)} />
                             </td>
                             <td style={tdStyle}>
                               <button

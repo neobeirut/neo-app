@@ -1340,7 +1340,7 @@ export default function AssessmentsScreen({ user }: { user?: any }) {
                         <div>
                           <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Practical Shift Test</label>
                           <input
-                            type="number"
+                            type="number" step="any"
                             value={editingTemplate.practical_weight ?? 70}
                             onChange={(e) => setEditingTemplate({ ...editingTemplate, practical_weight: e.target.value })}
                             style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #d1d5db', fontSize: '12px' }}
@@ -1349,7 +1349,7 @@ export default function AssessmentsScreen({ user }: { user?: any }) {
                         <div>
                           <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Scenario Questions</label>
                           <input
-                            type="number"
+                            type="number" step="any"
                             value={editingTemplate.questions_weight ?? 30}
                             onChange={(e) => setEditingTemplate({ ...editingTemplate, questions_weight: e.target.value })}
                             style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #d1d5db', fontSize: '12px' }}
@@ -1364,7 +1364,7 @@ export default function AssessmentsScreen({ user }: { user?: any }) {
                         <div>
                           <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: '#15803d', marginBottom: '4px' }}>Confirm (&ge; %)</label>
                           <input
-                            type="number"
+                            type="number" step="any"
                             value={editingTemplate.confirmation_threshold ?? 80}
                             onChange={(e) => setEditingTemplate({ ...editingTemplate, confirmation_threshold: e.target.value })}
                             style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #d1d5db', fontSize: '12px' }}
@@ -1373,7 +1373,7 @@ export default function AssessmentsScreen({ user }: { user?: any }) {
                         <div>
                           <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: '#c2410c', marginBottom: '4px' }}>Extend Min (%)</label>
                           <input
-                            type="number"
+                            type="number" step="any"
                             value={editingTemplate.probation_extension_min ?? 65}
                             onChange={(e) => setEditingTemplate({ ...editingTemplate, probation_extension_min: e.target.value })}
                             style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #d1d5db', fontSize: '12px' }}
@@ -1382,7 +1382,7 @@ export default function AssessmentsScreen({ user }: { user?: any }) {
                         <div>
                           <label style={{ display: 'block', fontSize: '10px', fontWeight: 700, color: '#b91c1c', marginBottom: '4px' }}>Dismiss (&lt; %)</label>
                           <input
-                            type="number"
+                            type="number" step="any"
                             value={editingTemplate.dismissal_threshold ?? 65}
                             onChange={(e) => setEditingTemplate({ ...editingTemplate, dismissal_threshold: e.target.value })}
                             style={{ width: '100%', padding: '6px', borderRadius: '6px', border: '1px solid #d1d5db', fontSize: '12px' }}
@@ -1627,7 +1627,7 @@ export default function AssessmentsScreen({ user }: { user?: any }) {
               <div>
                 <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Weight (%) *</label>
                 <input
-                  type="number"
+                  type="number" step="any"
                   value={editingSection.weight ?? 15}
                   onChange={(e) => setEditingSection({ ...editingSection, weight: e.target.value })}
                   style={{ width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid #d1d5db', fontSize: '12px', boxSizing: 'border-box' }}

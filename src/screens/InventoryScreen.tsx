@@ -1886,7 +1886,7 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
                                 {!item.show_mixed ? (
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                     <input 
-                                      type="number"
+                                      type="number" step="any"
                                       className="qty-input"
                                       style={{ width: '80px' }}
                                       value={item.count_qty}
@@ -1920,7 +1920,7 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
                                       return (
                                         <div key={eIdx} style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                                           <input
-                                            type="number"
+                                            type="number" step="any"
                                             style={{ width: '65px', height: '26px', padding: '2px 4px', fontSize: '12px', border: '1px solid #cbd5e1', borderRadius: '4px' }}
                                             value={entry.quantity}
                                             placeholder="0"
@@ -2139,7 +2139,7 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
                     </label>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px' }}>
                       <input 
-                        type="number"
+                        type="number" step="any"
                         className="inventory-filter-select"
                         style={{ flex: 1 }}
                         value={adjustmentForm.quantity}
@@ -2181,7 +2181,7 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
                   <div>
                     <label style={{ fontSize: '13px', fontWeight: 700 }}>Unit Cost ($)</label>
                     <input 
-                      type="number"
+                      type="number" step="any"
                       className="inventory-filter-select"
                       style={{ width: '100%', marginTop: '4px' }}
                       value={adjustmentForm.unit_cost}
@@ -2283,7 +2283,7 @@ export default function InventoryScreen({ user }: InventoryScreenProps) {
                     {catalogItems.map(i => <option key={i.id || i.name} value={i.name}>{i.name}</option>)}
                   </select>
                   <input 
-                    type="number" 
+                    type="number" step="any" 
                     placeholder="Qty" 
                     className="inventory-filter-select"
                     value={row.quantity}

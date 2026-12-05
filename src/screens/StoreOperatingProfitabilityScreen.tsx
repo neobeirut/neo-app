@@ -418,7 +418,7 @@ export default function StoreOperatingProfitabilityScreen({ user, permissions }:
           <div>
             <label className="text-xs font-semibold text-gray-600">Sales Volume Δ (%)</label>
             <input 
-              type="number" 
+              type="number" step="any" 
               value={simSales} 
               onChange={(e) => setSimSales(Number(e.target.value))}
               className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm"
@@ -428,7 +428,7 @@ export default function StoreOperatingProfitabilityScreen({ user, permissions }:
           <div>
             <label className="text-xs font-semibold text-gray-600">Food Cost Δ (%)</label>
             <input 
-              type="number" 
+              type="number" step="any" 
               value={simFood} 
               onChange={(e) => setSimFood(Number(e.target.value))}
               className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm"
@@ -438,7 +438,7 @@ export default function StoreOperatingProfitabilityScreen({ user, permissions }:
           <div>
             <label className="text-xs font-semibold text-gray-600">Labor Rate Δ (%)</label>
             <input 
-              type="number" 
+              type="number" step="any" 
               value={simLabor} 
               onChange={(e) => setSimLabor(Number(e.target.value))}
               className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm"
@@ -448,7 +448,7 @@ export default function StoreOperatingProfitabilityScreen({ user, permissions }:
           <div>
             <label className="text-xs font-semibold text-gray-600">Controllable Δ (%)</label>
             <input 
-              type="number" 
+              type="number" step="any" 
               value={simCtrl} 
               onChange={(e) => setSimCtrl(Number(e.target.value))}
               className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm"

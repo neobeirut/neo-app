@@ -1272,7 +1272,7 @@ export default function MenuRecipeFormScreen({ canDelete = false }: { canDelete?
                   <label style={{ ...labelStyle, color: '#0284c7' }}>Yield Quantity</label>
                   <input 
                     type="number" 
-                    step="0.1" 
+                    step="any" 
                     style={inputStyle} 
                     value={yieldQuantity} 
                     onChange={e => setYieldQuantity(Number(e.target.value))} 
@@ -1526,7 +1526,7 @@ export default function MenuRecipeFormScreen({ canDelete = false }: { canDelete?
                                 type="number"
                                 min="0"
                                 max="99.9"
-                                step="1"
+                                step="any"
                                 placeholder="0"
                                 style={{ ...inputStyle, padding: '6px 8px', width: '60px' }}
                                 value={comp.waste_percentage ?? 0}

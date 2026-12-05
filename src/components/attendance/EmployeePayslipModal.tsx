@@ -300,7 +300,7 @@ export default function EmployeePayslipModal({
                 <input
                   type="number"
                   min="0"
-                  step="0.5"
+                  step="any"
                   value={customTransDaily}
                   onChange={(e) => setCustomTransDaily(Math.max(0, parseFloat(e.target.value) || 0))}
                   style={{ width: '56px', padding: '4px 6px', border: '1px solid var(--border)', borderRadius: '6px', fontSize: '12px', textAlign: 'center', fontWeight: 700 }}

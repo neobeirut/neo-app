@@ -2058,7 +2058,7 @@ export default function PermissionsScreen({ user, onUpdateUser }: { user?: UserP
                       <div style={{ flex: 1, minWidth: '180px' }}>
                         <label style={{ fontSize: '11px', fontWeight: 'bold', textTransform: 'uppercase', opacity: 0.9, display: 'block', marginBottom: '4px' }}>USD to LBP Exchange Rate</label>
                         <input 
-                          type="number" 
+                          type="number" step="any" 
                           value={exchangeRate} 
                           onChange={(e) => setExchangeRate(Number(e.target.value) || 0)}
                           style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.3)', backgroundColor: 'rgba(255,255,255,0.1)', color: '#fff', fontSize: '14px', fontWeight: 'bold' }}
@@ -2068,7 +2068,7 @@ export default function PermissionsScreen({ user, onUpdateUser }: { user?: UserP
                       <div style={{ flex: 1, minWidth: '180px' }}>
                         <label style={{ fontSize: '11px', fontWeight: 'bold', textTransform: 'uppercase', opacity: 0.9, display: 'block', marginBottom: '4px' }}>VAT Percentage (%)</label>
                         <input 
-                          type="number" 
+                          type="number" step="any" 
                           value={vatRate} 
                           onChange={(e) => setVatRate(Number(e.target.value) || 0)}
                           style={{ width: '100%', padding: '8px 12px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.3)', backgroundColor: 'rgba(255,255,255,0.1)', color: '#fff', fontSize: '14px', fontWeight: 'bold' }}

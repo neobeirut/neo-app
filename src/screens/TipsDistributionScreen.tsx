@@ -430,7 +430,7 @@ export default function TipsDistributionScreen() {
                       <label style={{ fontSize: '12px', fontWeight: 600, color: textCol }}>Multiplier:</label>
                       <input 
                         type="number"
-                        step="0.5"
+                        step="any"
                         min="0.1"
                         disabled={isApproved}
                         value={deptFactors[ds.department] ?? ds.factor}
@@ -564,7 +564,7 @@ export default function TipsDistributionScreen() {
                             
                             <td style={tdStyle}>
                               <input 
-                                type="number" 
+                                type="number" step="any" 
                                 value={d.actual_hours_worked} 
                                 onChange={e => updateHours(globalIdx, e.target.value)} 
                                 disabled={isApproved}
@@ -575,7 +575,7 @@ export default function TipsDistributionScreen() {
                             <td style={tdStyle}>
                               <input 
                                 type="number" 
-                                step="0.1"
+                                step="any"
                                 value={d.calculated_factor} 
                                 onChange={e => updateFactor(globalIdx, e.target.value)} 
                                 disabled={isApproved}
@@ -653,7 +653,7 @@ export default function TipsDistributionScreen() {
                     
                     <td style={tdStyle}>
                       <input 
-                        type="number" 
+                        type="number" step="any" 
                         value={d.actual_hours_worked} 
                         onChange={e => updateHours(i, e.target.value)} 
                         disabled={isApproved}
@@ -664,7 +664,7 @@ export default function TipsDistributionScreen() {
                     <td style={tdStyle}>
                       <input 
                         type="number" 
-                        step="0.1"
+                        step="any"
                         value={d.calculated_factor} 
                         onChange={e => updateFactor(i, e.target.value)} 
                         disabled={isApproved}

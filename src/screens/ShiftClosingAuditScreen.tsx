@@ -398,7 +398,7 @@ export default function ShiftClosingAuditScreen({ user }: { user: any; permissio
               <span className="text-xs font-bold text-slate-700">Audit Threshold ($ USD):</span>
               <input
                 type="number"
-                step="0.50"
+                step="any"
                 min="0"
                 value={thresholdUsd}
                 onChange={(e) => setThresholdUsd(e.target.value)}
@@ -528,7 +528,7 @@ export default function ShiftClosingAuditScreen({ user }: { user: any; permissio
           <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">Min |Discrepancy| ($)</label>
           <input
             type="number"
-            step="0.50"
+            step="any"
             min="0"
             value={minDiscrepancy}
             onChange={(e) => setMinDiscrepancy(e.target.value)}

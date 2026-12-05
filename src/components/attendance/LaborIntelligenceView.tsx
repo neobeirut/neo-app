@@ -295,7 +295,7 @@ export default function LaborIntelligenceView({ user: _user, employees, branches
             <Sliders size={15} style={{ color: '#ea580c' }} />
             <span style={{ fontSize: '12px', fontWeight: 600, color: '#9a3412' }}>Target Labor %:</span>
             <input 
-              type="number" 
+              type="number" step="any" 
               value={targetLaborPct} 
               onChange={e => setTargetLaborPct(parseFloat(e.target.value) || 25)} 
               style={{ ...inputStyle, width: '65px', textAlign: 'center', fontWeight: 700, color: '#c2410c' }} 

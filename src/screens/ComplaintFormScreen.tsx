@@ -592,7 +592,7 @@ export default function ComplaintFormScreen({ permissions, user: propUser }: Com
             </div>
             <div>
               <label style={labelStyle}>Compensation Amount ($)</label>
-              <input type="number" style={inputStyle} value={compensationAmount} onChange={e => setCompensationAmount(e.target.value)} placeholder="0.00" />
+              <input type="number" step="any" style={inputStyle} value={compensationAmount} onChange={e => setCompensationAmount(e.target.value)} placeholder="0.00" />
             </div>
             <div style={{ gridColumn: '1 / -1' }}>
               <label style={labelStyle}>Complaint Status</label>

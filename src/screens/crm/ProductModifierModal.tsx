@@ -844,7 +844,7 @@ export default function ProductModifierModal({ product, onClose, onSaved }: Prod
                     </span>
                     <input
                       type="number"
-                      step="0.5"
+                      step="any"
                       min="0"
                       value={displayPriceVal}
                       onChange={(e) => {
@@ -1086,7 +1086,7 @@ export default function ProductModifierModal({ product, onClose, onSaved }: Prod
                       <span style={{ fontSize: '11px', fontWeight: 700, color: '#065f46' }}>or set price: $</span>
                       <input
                         type="number"
-                        step="0.5"
+                        step="any"
                         min="0"
                         placeholder="5.00"
                         value={bulkPriceValue}
@@ -1293,7 +1293,7 @@ export default function ProductModifierModal({ product, onClose, onSaved }: Prod
                         <span style={{ fontSize: '11px', fontWeight: 700, color: '#334155' }}>Price:</span>
                         <input
                           type="number"
-                          step="0.5"
+                          step="any"
                           value={addProductsPrice}
                           onChange={e => setAddProductsPrice(parseFloat(e.target.value) || 0)}
                           style={{

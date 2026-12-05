@@ -1194,7 +1194,7 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
               <div>
                 <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Target Budget ($)</label>
                 <input 
-                  type="number" 
+                  type="number" step="any" 
                   value={orderForm.budget} 
                   onChange={(e) => setOrderForm({ ...orderForm, budget: e.target.value })}
                   placeholder="e.g. 5000"

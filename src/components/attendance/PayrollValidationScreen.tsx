@@ -936,7 +936,7 @@ export default function PayrollValidationScreen({
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                         <div>
                           <label style={{ fontSize: '11px', fontWeight: 700, color: '#b45309', display: 'block' }}>Approved Overtime (hrs)</label>
-                          <input type="number" step="0.1" disabled={isLocked} value={item.approved_overtime} onChange={(e) => handleAdjustmentChange(item.employee_id, 'approved_overtime', parseFloat(e.target.value) || 0)} style={{ ...inputStyle, borderColor: '#fde68a', backgroundColor: '#fffbeb', fontWeight: 700 }} />
+                          <input type="number" step="any" disabled={isLocked} value={item.approved_overtime} onChange={(e) => handleAdjustmentChange(item.employee_id, 'approved_overtime', parseFloat(e.target.value) || 0)} style={{ ...inputStyle, borderColor: '#fde68a', backgroundColor: '#fffbeb', fontWeight: 700 }} />
                         </div>
 
                         <div>

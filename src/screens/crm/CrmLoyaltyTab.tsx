@@ -438,7 +438,7 @@ export default function CrmLoyaltyTab() {
                 <div>
                   <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>Discount Value</label>
                   <input
-                    type="number"
+                    type="number" step="any"
                     min="1"
                     required
                     value={promoForm.discount_value || 0}
