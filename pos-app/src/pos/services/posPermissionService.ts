@@ -76,7 +76,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<PosRoleName, Record<PosPermissionK
     open_table: true,
     edit_own_table: true,
     view_other_tables: true,
-    add_items_to_other_tables: true,
+    add_items_to_other_tables: false,
     edit_other_tables: false,
     transfer_table: false,
     move_table: false,

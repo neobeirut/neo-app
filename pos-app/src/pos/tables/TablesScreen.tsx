@@ -20,6 +20,7 @@ import { FloorPlanEditor } from './FloorPlanEditor';
 import { TableKeypadPanel } from './TableKeypadPanel';
 import { SplitBillModal } from './SplitBillModal';
 import { PaymentModal } from '../payments';
+import { WaiterHandoverModal } from '../components/WaiterHandoverModal';
 import { useOrders } from '../orders/useOrders';
 import { isTableOrderOpen } from '../orders/orderStore';
 import { OrderCard } from '../orders/OrderCard';
@@ -34,7 +35,8 @@ import {
   Receipt, 
   DollarSign, 
   CheckCircle2, 
-  AlertCircle
+  AlertCircle,
+  ArrowRightLeft
 } from 'lucide-react';
 
 interface TablesScreenProps {
@@ -66,6 +68,7 @@ interface TablesScreenProps {
   onOpenShift?: () => void;
   onOpenTablesCountChange?: (count: number) => void;
   onFloorTablesLoaded?: (tables: PosTable[]) => void;
+  onOpenWaiterHandover?: () => void;
 }
 
 export const TablesScreen: React.FC<TablesScreenProps> = ({
@@ -86,8 +89,10 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
   isShiftOpen,
   onOpenShift,
   onOpenTablesCountChange,
-  onFloorTablesLoaded
+  onFloorTablesLoaded,
+  onOpenWaiterHandover
 }) => {
+  const [isInternalHandoverOpen, setIsInternalHandoverOpen] = useState(false);
   const shiftOpen = typeof isShiftOpen === 'boolean' ? isShiftOpen : Boolean(activeShift);
   const cached = getCachedFloorState(branchId);
   const [areas, setAreas] = useState<FloorArea[]>(cached?.areas || []);
@@ -671,17 +676,33 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
                   <span className="text-sm font-black text-slate-900">🪑 Active Tables</span>
                   <span className="px-2 py-0.5 rounded-full text-xs font-black bg-amber-100 text-amber-900 border border-amber-300">{displayOpenTables.length} Open</span>
                 </div>
-                {pendingSyncs.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowSyncModal(true)}
-                    className="px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black transition flex items-center gap-1.5 animate-pulse cursor-pointer shadow-xs"
-                    title="Review and reconcile out-of-sync table sessions"
-                  >
-                    <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                    <span>{pendingSyncs.length} PENDING</span>
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {shiftOpen && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenWaiterHandover) onOpenWaiterHandover();
+                        else setIsInternalHandoverOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#1e5c4f] border border-emerald-300 text-xs font-black transition flex items-center gap-1.5 active:scale-95 cursor-pointer shadow-xs"
+                      title="Transfer all open tables to/from another waiter (Shift Handover)"
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                      <span>Handover Tables</span>
+                    </button>
+                  )}
+                  {pendingSyncs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSyncModal(true)}
+                      className="px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black transition flex items-center gap-1.5 animate-pulse cursor-pointer shadow-xs"
+                      title="Review and reconcile out-of-sync table sessions"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
+                      <span>{pendingSyncs.length} PENDING</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="flex-1 overflow-y-auto p-2.5 sm:p-3 bg-[#E2E6E1]">
@@ -979,6 +1000,23 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {/* Internal Waiter Shift Handover Modal (when parent does not manage it) */}
+      {!onOpenWaiterHandover && isInternalHandoverOpen && (
+        <WaiterHandoverModal
+          isOpen={isInternalHandoverOpen}
+          onClose={() => setIsInternalHandoverOpen(false)}
+          restaurantId={restaurantId}
+          branchId={branchId}
+          branchName={branchName}
+          currentUser={{
+            name: cashierName || 'Waiter'
+          }}
+          onSuccess={() => {
+            fetchState();
+            refreshOrders();
+          }}
+        />
       )}
     </div>
   );

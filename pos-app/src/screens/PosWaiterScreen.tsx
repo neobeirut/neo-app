@@ -48,9 +48,12 @@ import { ThermalReceiptPreviewModal, type ThermalReceiptData } from '../pos/comp
 import { useRestaurantTheme } from '../pos/theme/useRestaurantTheme';
 import PosPinScreen from '../pos/components/PosPinScreen';
 import { TableTransferModal } from '../pos/components/TableTransferModal';
+import { WaiterHandoverModal } from '../pos/components/WaiterHandoverModal';
 import { PosModifierModal, partitionCustomizations } from '../pos/components/PosModifierModal';
 import { usePos86, type Pos86Item } from '../pos/hooks/usePos86';
 import { Pos86Modal } from '../pos/components/Pos86Modal';
+import PosProductDetailsModal from '../pos/components/PosProductDetailsModal';
+import { useLongPress } from '../pos/hooks/useLongPress';
 import { KNOWN_CONCEPT_PROFILES, posWorkspaceService } from '../pos/services/posWorkspaceService';
 import {
   Utensils,
@@ -75,7 +78,8 @@ import {
   Smartphone,
   Loader2,
   RotateCcw,
-  Search
+  Search,
+  ArrowRightLeft
 } from 'lucide-react';
 import { PwaInstallModal } from '../pos/components/PwaInstallModal';
 import { ProductSearchModal } from '../pos/components/ProductSearchModal';
@@ -197,6 +201,11 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
 
   // FLOW Branch Mapping State
   const [commerceBranchLink, setCommerceBranchLink] = useState<CommerceBranchLink | null>(null);
+  const [previewProduct, setPreviewProduct] = useState<{ product: PosProduct; isUnavailable: boolean } | null>(null);
+  const productLongPress = useLongPress<{ product: PosProduct; isUnavailable: boolean }>({
+    onLongPress: (entry) => setPreviewProduct(entry),
+    delay: 450,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -340,6 +349,8 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
 
   // Table Transfer Modal State
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
+  // Waiter Shift Handover Modal State
+  const [isHandoverModalOpen, setIsHandoverModalOpen] = useState(false);
   const [floorTables, setFloorTables] = useState<PosTable[]>([]);
 
   // Thermal Receipt Preview Modal State
@@ -571,6 +582,8 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
     return isTableOwnedByOther(activeTableContext.waiterName);
   }, [activeTableContext, isTableOwnedByOther]);
 
+  const isReadOnlyTable = Boolean(isOtherWaiterTable && !isCurrentUserManager);
+
   // ─────────────────────────────────────────────────────────────
   // Action Handlers
   // ─────────────────────────────────────────────────────────────
@@ -585,12 +598,8 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
     tableId?: string,
     isNewlyCreated?: boolean
   ) => {
-    const isOther = isTableOwnedByOther(waiterName);
-    if (isOther && (orderId || !isNewlyCreated) && !isCurrentUserManager) {
-      showNotification(`🔒 Table ${tableCode} belongs to ${waiterName}. You can only edit tables you created.`, 'error');
-      return;
-    }
-
+    // Allow opening another waiter's table in READ-ONLY mode so the waiter can
+    // view the basket and print the bill/receipt, while edit/add/transfer remain blocked.
     const tableCtx: ActiveTableContext = {
       orderId: orderId || null,
       tableCode,
@@ -619,10 +628,24 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
       const ord = await fetchOrderWithItems(orderId, tableCode, restaurantId);
 
       if (ord) {
+        let ctxChanged = false;
         if (ord.id && !tableCtx.orderId) {
           tableCtx.orderId = ord.id;
           tableCtx.isExistingOccupied = true;
-          if (ord.concept_id) tableCtx.conceptId = ord.concept_id;
+          ctxChanged = true;
+        }
+        if (ord.concept_id && !tableCtx.conceptId) {
+          tableCtx.conceptId = ord.concept_id;
+          ctxChanged = true;
+        }
+        const ordWaiter = (ord.waiter_name || ord.waiter_reference || '').trim();
+        if (ordWaiter && !['cashier', 'staff', 'unassigned', 'waiter'].includes(ordWaiter.toLowerCase())) {
+          if (tableCtx.waiterName !== ordWaiter) {
+            tableCtx.waiterName = ordWaiter;
+            ctxChanged = true;
+          }
+        }
+        if (ctxChanged) {
           setActiveTableContext({ ...tableCtx });
         }
         const rawItems = ord.items || ord.pos_order_items || [];
@@ -761,6 +784,10 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
 
   // Add Hold / Course Break separator
   const handleAddHoldSeparator = () => {
+    if (isReadOnlyTable) {
+      showNotification(`🔒 Table ${activeTableContext?.tableCode} belongs to ${activeTableContext?.waiterName}. Read-only mode.`, 'error');
+      return;
+    }
     if (ticketItems.length === 0) {
       showNotification('Add course items before adding a course break.', 'error');
       return;
@@ -861,6 +888,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
 
   // Reorder items / Move hold up & down
   const handleMoveItem = (index: number, direction: -1 | 1) => {
+    if (isReadOnlyTable) return;
     const targetIndex = index + direction;
     if (targetIndex < 0 || targetIndex >= ticketItems.length) return;
     setTicketItems(prev => {
@@ -1359,6 +1387,13 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
     unitPrice: number;
   }) => {
     if (!modifyingProduct) return;
+    if (isReadOnlyTable) {
+      showNotification(`🔒 Table ${activeTableContext?.tableCode} belongs to ${activeTableContext?.waiterName}. Read-only mode.`, 'error');
+      setIsModifierModalOpen(false);
+      setModifyingProduct(null);
+      setModifyingItemIndex(null);
+      return;
+    }
 
     if (modifyingItemIndex !== null) {
       // Editing existing line item in ticket
@@ -1485,10 +1520,16 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
             >
               <button
                 type="button"
-                onClick={() => setIsTransferModalOpen(true)}
-                className="flex items-center gap-1 text-xs font-black uppercase tracking-wider hover:opacity-80 transition cursor-pointer"
+                disabled={isReadOnlyTable}
+                onClick={() => {
+                  if (isReadOnlyTable) return;
+                  setIsTransferModalOpen(true);
+                }}
+                className={`flex items-center gap-1 text-xs font-black uppercase tracking-wider transition ${
+                  isReadOnlyTable ? 'opacity-70 cursor-not-allowed' : 'hover:opacity-80 cursor-pointer'
+                }`}
                 style={{ color: primaryColor }}
-                title="Change Table Number"
+                title={isReadOnlyTable ? `Read-only: Table belongs to ${activeTableContext.waiterName}` : 'Change Table Number'}
               >
                 <span>
                   {activeTableContext.tableCode ? (
@@ -1497,7 +1538,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                       : `Table ${activeTableContext.tableCode.replace(/^[Tt]/, '')}`
                   ) : 'Table'}
                 </span>
-                <RotateCcw className="w-3 h-3 ml-0.5" />
+                {isReadOnlyTable ? <Lock className="w-3 h-3 ml-0.5" /> : <RotateCcw className="w-3 h-3 ml-0.5" />}
               </button>
               <span className="text-[#5E6964]">•</span>
               <span className="text-xs font-semibold text-[#5E6964]">
@@ -1581,6 +1622,22 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
 
 
 
+          {/* Shift Handover: Transfer Tables Between Waiters */}
+          <button
+            type="button"
+            disabled={!isShiftOpen}
+            onClick={() => setIsHandoverModalOpen(true)}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition shadow-xs ${
+              !isShiftOpen
+                ? 'bg-slate-100 text-slate-400 border-slate-200 opacity-50 cursor-not-allowed'
+                : 'bg-emerald-50 hover:bg-emerald-100 text-[#1e5c4f] border-emerald-300 active:scale-95 cursor-pointer'
+            }`}
+            title="Transfer all open tables to/from another waiter (Shift Handover)"
+          >
+            <ArrowRightLeft className="w-4 h-4" />
+            <span className="hidden sm:inline font-black">Handover</span>
+          </button>
+
           {/* Quick Lock Button */}
           <button
             type="button"
@@ -1648,6 +1705,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
             isTableAdmin={isCurrentUserManager}
             onOpenOrderInCart={handleOpenTableOrder}
             onFloorTablesLoaded={setFloorTables}
+            onOpenWaiterHandover={() => setIsHandoverModalOpen(true)}
             onPrintPreCheckDoc={table => {
               handlePrintPreCheckDoc(table);
             }}
@@ -1656,11 +1714,11 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
 
         {/* ── VIEW 2: TABLE TICKET & POS SCREEN MATRIX ── */}
         <div className={`flex-1 flex flex-col h-full overflow-hidden ${view === 'ticket' ? '' : 'hidden'}`}>
-          {isOtherWaiterTable && !isCurrentUserManager && (
+          {isReadOnlyTable && (
             <div className="bg-amber-500 text-white px-4 py-2 flex items-center justify-between text-xs font-black shadow-md shrink-0">
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 shrink-0" />
-                <span>🔒 READ-ONLY: Table {activeTableContext?.tableCode} was opened by {activeTableContext?.waiterName}. You can only edit tables you created.</span>
+                <span>🔒 READ-ONLY: Table {activeTableContext?.tableCode} belongs to {activeTableContext?.waiterName}. You can view the basket and print the bill, but cannot add, edit, or transfer.</span>
               </div>
               <button
                 type="button"
@@ -1718,9 +1776,17 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                   {/* Quick Search shortcut while ordering */}
                   <button
                     type="button"
-                    onClick={() => setIsProductSearchModalOpen(true)}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#242B28] border border-slate-300 text-xs font-bold transition active:scale-95 cursor-pointer shadow-xs"
-                    title="Search entire menu products with touch keyboard"
+                    disabled={isReadOnlyTable}
+                    onClick={() => {
+                      if (isReadOnlyTable) return;
+                      setIsProductSearchModalOpen(true);
+                    }}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-bold transition shadow-xs ${
+                      isReadOnlyTable
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 opacity-50 cursor-not-allowed'
+                        : 'bg-slate-100 hover:bg-slate-200 text-[#242B28] border-slate-300 active:scale-95 cursor-pointer'
+                    }`}
+                    title={isReadOnlyTable ? 'Read-only mode: cannot add items to another waiter\'s table' : 'Search entire menu products with touch keyboard'}
                   >
                     <Search className="w-3.5 h-3.5 text-[#1e5c4f]" />
                     <span>Search</span>
@@ -1778,14 +1844,24 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                         ['deleted', 'archived', 'unavailable', 'unavailable today', 'out_of_stock'].includes(String((matchingProduct as any).status || '').toLowerCase()) ||
                         is86d
                       );
-                      const isDisabled = isUnavailable;
+                      const isDisabled = isUnavailable || (!isSubscreen && isReadOnlyTable);
 
                       return (
                         <button
                           key={btn.id || idx}
                           type="button"
-                          onClick={() => handleTouchButtonPress(btn)}
-                          disabled={isDisabled}
+                          {...(matchingProduct ? productLongPress.bind({ product: matchingProduct, isUnavailable }) : {})}
+                          onClick={(e) => {
+                            if (productLongPress.consumeLongPress()) {
+                              e.preventDefault();
+                              return;
+                            }
+                            if (isDisabled) return;
+                            handleTouchButtonPress(btn);
+                          }}
+                          disabled={!matchingProduct && isDisabled}
+                          aria-disabled={isDisabled}
+                          style={{ WebkitTouchCallout: 'none' }}
                           title={isUnavailable ? `⚠️ "${btn.label}" is unavailable` : btn.label}
                           className={`w-full ${activeGridDensity.minHeight} ${activeGridDensity.padding} rounded-2xl border flex flex-col items-center justify-center text-center shadow-xs transition-all active:scale-95 cursor-pointer select-none overflow-hidden relative group ${
                             isDisabled
@@ -1825,11 +1901,23 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                   <div className="flex items-center gap-1.5 min-w-0">
                     <button
                       type="button"
-                      onClick={() => setIsTransferModalOpen(true)}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#E9F4ED] hover:bg-[#d8ece0] border border-[#1e5c4f]/30 text-[#1e5c4f] font-black text-xs transition active:scale-95 cursor-pointer shadow-2xs"
-                      title="Click to Change Table Number"
+                      disabled={isReadOnlyTable}
+                      onClick={() => {
+                        if (isReadOnlyTable) return;
+                        setIsTransferModalOpen(true);
+                      }}
+                      className={`flex items-center gap-1 px-2.5 py-1 rounded-xl border font-black text-xs transition shadow-2xs ${
+                        isReadOnlyTable
+                          ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                          : 'bg-[#E9F4ED] hover:bg-[#d8ece0] border-[#1e5c4f]/30 text-[#1e5c4f] active:scale-95 cursor-pointer'
+                      }`}
+                      title={isReadOnlyTable ? `Read-only: Table belongs to ${activeTableContext?.waiterName}` : 'Click to Change Table Number'}
                     >
-                      <RotateCcw className="w-3 h-3 text-[#1e5c4f]" />
+                      {isReadOnlyTable ? (
+                        <Lock className="w-3 h-3 text-slate-500" />
+                      ) : (
+                        <RotateCcw className="w-3 h-3 text-[#1e5c4f]" />
+                      )}
                       <span className="truncate">
                         {activeTableContext?.tableCode ? (
                           activeTableContext.tableCode.toLowerCase().startsWith('table')
@@ -1860,14 +1948,19 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
+                      disabled={isReadOnlyTable}
                       onClick={handleAddHoldSeparator}
-                      className="flex-1 flex items-center justify-center gap-1 py-1.5 px-1 rounded-xl bg-[#F5F6F4] hover:bg-slate-200 text-[#242B28] border border-[#E0E3DF] text-[11px] font-bold transition active:scale-95 cursor-pointer min-w-0"
-                      title="Insert Hold separator between courses"
+                      className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-1 rounded-xl border text-[11px] font-bold transition min-w-0 ${
+                        isReadOnlyTable
+                          ? 'bg-slate-100 text-slate-400 border-slate-200 opacity-50 cursor-not-allowed'
+                          : 'bg-[#F5F6F4] hover:bg-slate-200 text-[#242B28] border-[#E0E3DF] active:scale-95 cursor-pointer'
+                      }`}
+                      title={isReadOnlyTable ? 'Read-only mode: cannot modify another waiter\'s table' : 'Insert Hold separator between courses'}
                     >
                       <Layers className="w-3 h-3 text-amber-600 shrink-0" />
                       <span className="truncate">+ Hold</span>
                     </button>
-                    {ticketItems.some(it => it.isHoldSeparator) && (
+                    {ticketItems.some(it => it.isHoldSeparator) && !isReadOnlyTable && (
                       <div className="flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
@@ -1899,17 +1992,26 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                   <button
                     type="button"
                     onClick={handleFireCourse}
-                    disabled={isSubmitting || !activeTableContext?.orderId}
+                    disabled={isSubmitting || !activeTableContext?.orderId || isReadOnlyTable}
                     className="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-900 border border-orange-200 text-[11px] font-bold transition active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    title={isReadOnlyTable ? 'Read-only mode: cannot fire courses on another waiter\'s table' : 'Fire Next Course'}
                   >
                     <Flame className="w-3 h-3 text-orange-600" />
                     <span>Fire Next</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsTransferModalOpen(true)}
-                    className="flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 text-[11px] font-bold transition active:scale-95 cursor-pointer"
-                    title="Transfer Table or Move Selected Items"
+                    disabled={isReadOnlyTable}
+                    onClick={() => {
+                      if (isReadOnlyTable) return;
+                      setIsTransferModalOpen(true);
+                    }}
+                    className={`flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-xl border text-[11px] font-bold transition ${
+                      isReadOnlyTable
+                        ? 'bg-slate-100 text-slate-400 border-slate-200 opacity-50 cursor-not-allowed'
+                        : 'bg-sky-50 hover:bg-sky-100 text-sky-900 border-sky-200 active:scale-95 cursor-pointer'
+                    }`}
+                    title={isReadOnlyTable ? `Only ${activeTableContext?.waiterName} or a manager can transfer this table` : 'Transfer Table or Move Selected Items'}
                   >
                     <MoveRight className="w-3 h-3 text-sky-600" />
                     <span>Transfer</span>
@@ -1947,7 +2049,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                             <button
                               type="button"
                               onClick={() => handleMoveItem(idx, -1)}
-                              disabled={idx === 0}
+                              disabled={idx === 0 || isReadOnlyTable}
                               className="px-1.5 py-0.5 rounded bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-black disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer flex items-center gap-0.5 shadow-2xs"
                               title="Move Hold Up"
                             >
@@ -1957,7 +2059,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                             <button
                               type="button"
                               onClick={() => handleMoveItem(idx, 1)}
-                              disabled={idx === ticketItems.length - 1}
+                              disabled={idx === ticketItems.length - 1 || isReadOnlyTable}
                               className="px-1.5 py-0.5 rounded bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-black disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer flex items-center gap-0.5 shadow-2xs"
                               title="Move Hold Down"
                             >
@@ -1966,8 +2068,9 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                             </button>
                             <button
                               type="button"
+                              disabled={isReadOnlyTable}
                               onClick={() => handleRemoveItem(idx)}
-                              className="p-1 rounded bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 transition cursor-pointer ml-1"
+                              className="p-1 rounded bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer ml-1"
                               title="Remove Hold"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -2013,10 +2116,13 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                           </button>
                           <button
                             type="button"
+                            disabled={isReadOnlyTable}
                             onClick={() => handleSetQtyDirect(idx)}
                             style={{ color: primaryColor }}
-                            className="w-6 sm:w-7 text-center font-black text-sm select-none hover:underline cursor-pointer"
-                            title="Click to type quantity directly"
+                            className={`w-6 sm:w-7 text-center font-black text-sm select-none ${
+                              isReadOnlyTable ? 'cursor-not-allowed opacity-70' : 'hover:underline cursor-pointer'
+                            }`}
+                            title={isReadOnlyTable ? 'Read-only mode' : 'Click to type quantity directly'}
                           >
                             {item.qty}
                           </button>
@@ -2038,6 +2144,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                         {/* Item Name & Modifiers (Minimum space, no Draft, no Price) */}
                         <div
                           onClick={() => {
+                            if (isReadOnlyTable) return;
                             const prod = products.find(p => String(p.id) === String(item.product_id)) || {
                               id: item.product_id,
                               name: item.name,
@@ -2048,8 +2155,8 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                             setModifyingItemIndex(idx);
                             setIsModifierModalOpen(true);
                           }}
-                          className="flex-1 min-w-0 pr-1 cursor-pointer hover:opacity-90"
-                          title="Click to customize modifiers & notes"
+                          className={`flex-1 min-w-0 pr-1 ${isReadOnlyTable ? '' : 'cursor-pointer hover:opacity-90'}`}
+                          title={isReadOnlyTable ? 'Read-only view' : 'Click to customize modifiers & notes'}
                         >
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-bold text-sm text-[#242B28] truncate leading-snug">{item.name}</span>
@@ -2220,7 +2327,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
       {/* ─────────────────────────────────────────────────────────────
           TABLE & ITEMS TRANSFER MODAL
       ───────────────────────────────────────────────────────────── */}
-      {isTransferModalOpen && activeTableContext && (
+      {isTransferModalOpen && activeTableContext && !isReadOnlyTable && (
         <TableTransferModal
           isOpen={isTransferModalOpen}
           onClose={() => setIsTransferModalOpen(false)}
@@ -2309,8 +2416,12 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
         isOpen={isProductSearchModalOpen}
         onClose={() => setIsProductSearchModalOpen(false)}
         onSelectProduct={(prod) => {
-          if (view !== 'table' || !currentTable) {
-            alert("⚠️ Please select and open a table first before adding items to the ticket.");
+          if (view !== 'ticket' || !activeTableContext) {
+            showNotification('⚠️ Please select and open a table first before adding items to the ticket.', 'error');
+            return;
+          }
+          if (isReadOnlyTable) {
+            showNotification(`🔒 Table ${activeTableContext.tableCode} belongs to ${activeTableContext.waiterName}. Read-only mode.`, 'error');
             return;
           }
           handleAddItem(prod);
@@ -2319,6 +2430,34 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
         restaurantId={restaurantId}
         conceptId={activeConceptId}
         isProduct86d={isProduct86d}
+      />
+
+      {/* LONG-PRESS PRODUCT DETAILS POPUP */}
+      <PosProductDetailsModal
+        product={previewProduct?.product || null}
+        isUnavailable={previewProduct?.isUnavailable}
+        onClose={() => setPreviewProduct(null)}
+      />
+
+      {/* WAITER SHIFT HANDOVER MODAL (TRANSFER ALL TABLES BETWEEN WAITERS WITH PIN APPROVAL) */}
+      <WaiterHandoverModal
+        isOpen={isHandoverModalOpen}
+        onClose={() => setIsHandoverModalOpen(false)}
+        restaurantId={restaurantId}
+        branchId={branchId}
+        branchName={branchName}
+        currentUser={{
+          id: currentUser?.id,
+          name: currentUser?.name || 'Waiter',
+          role: currentUser?.role || 'waiter'
+        }}
+        onSuccess={({ fromWaiterName, toWaiterName, transferredCount }) => {
+          showNotification(
+            `✅ Transferred ${transferredCount} table${transferredCount === 1 ? '' : 's'} from ${fromWaiterName} to ${toWaiterName}!`,
+            'success'
+          );
+          refreshFloorTablesList().catch(() => {});
+        }}
       />
     </div>
   );

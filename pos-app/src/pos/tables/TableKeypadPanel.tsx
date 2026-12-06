@@ -457,16 +457,9 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
     }
   };
 
-  // 2. Open / Edit Occupied Order in POS Sell Mode
+  // 2. Open / Edit Occupied Order in POS Sell Mode (or Read-Only View Basket if owned by another waiter)
   const handleOpenOccupiedOrder = () => {
     if (!matchedTable || !onOpenOrderInCart) return;
-    if (isOwnedByOther) {
-      setFeedbackMessage({
-        type: 'error',
-        text: `🔒 Table ${matchedTable.table_code} belongs to ${matchedTable.assigned_waiter}. You can only edit tables you created.`
-      });
-      return;
-    }
     onOpenOrderInCart(
       matchedTable.commerce_order_id || null,
       matchedTable.table_code,
@@ -478,16 +471,9 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
     );
   };
 
-  // 2b. Open / Add Products to Open Table (no products ordered yet)
+  // 2b. Open / Add Products to Open Table (or Read-Only View Basket if owned by another waiter)
   const handleOpenOpenTable = () => {
     if (!matchedTable || !onOpenOrderInCart) return;
-    if (isOwnedByOther) {
-      setFeedbackMessage({
-        type: 'error',
-        text: `🔒 Table ${matchedTable.table_code} belongs to ${matchedTable.assigned_waiter}. You can only edit tables you created.`
-      });
-      return;
-    }
     onOpenOrderInCart(
       null,
       matchedTable.table_code,
@@ -693,6 +679,13 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
   // 9. Settle / Close Table Session
   const handleCloseSession = async () => {
     if (!matchedTable || !matchedTable.current_session_id) return;
+    if (isOwnedByOther) {
+      setFeedbackMessage({
+        type: 'error',
+        text: `🔒 Cannot clear Table ${matchedTable.table_code}: assigned to ${matchedTable.assigned_waiter}.`
+      });
+      return;
+    }
     if (!window.confirm(`Close session for Table ${matchedTable.table_code}?`)) return;
     setIsSubmitting(true);
     try {
@@ -1179,14 +1172,14 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
             {isOwnedByOther && (
               <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-bold flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                <span>Assigned to {matchedTable.assigned_waiter}. Only creator can edit.</span>
+                <span>Assigned to {matchedTable.assigned_waiter}. View basket & print bill only.</span>
               </div>
             )}
 
-            {/* PRIMARY BUTTON: ADD PRODUCTS / START ORDER */}
+            {/* PRIMARY BUTTON: ADD PRODUCTS / START ORDER (or VIEW BASKET READ-ONLY) */}
             <button
               type="button"
-              disabled={!isShiftOpen || isOwnedByOther}
+              disabled={!isShiftOpen}
               onClick={() => {
                 if (!isShiftOpen) {
                   onOpenShift?.();
@@ -1196,15 +1189,17 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
               }}
               style={isShiftOpen && !isOwnedByOther ? { backgroundColor: primaryColor, color: primaryText } : undefined}
               className={`w-full h-10 font-black text-xs md:text-sm rounded-xl transition shadow flex items-center justify-center gap-2 ${
-                !isShiftOpen || isOwnedByOther
+                !isShiftOpen
                   ? "bg-slate-200 text-slate-500 opacity-60 cursor-not-allowed"
+                  : isOwnedByOther
+                  ? "bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 active:scale-95 cursor-pointer"
                   : "hover:opacity-90 active:scale-95 cursor-pointer"
               }`}
             >
               {isOwnedByOther ? (
                 <>
-                  <Lock className="w-4 h-4 text-slate-500" />
-                  <span>🔒 Locked ({matchedTable.assigned_waiter})</span>
+                  <Lock className="w-4 h-4 text-amber-700" />
+                  <span>👁️ View Basket (Read-Only)</span>
                 </>
               ) : (
                 <>
@@ -1218,17 +1213,19 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
             <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E0E3DF]">
               <button
                 type="button"
-                disabled={!isShiftOpen}
+                disabled={!isShiftOpen || isOwnedByOther}
                 onClick={() => {
                   if (!isShiftOpen) {
                     onOpenShift?.();
                     return;
                   }
+                  if (isOwnedByOther) return;
                   setIsTransferMode(true);
                   setTransferTargetInput('');
                 }}
+                title={isOwnedByOther ? `Only ${matchedTable.assigned_waiter} or a manager can transfer this table` : 'Transfer Table'}
                 className={`h-9 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 transition ${
-                  !isShiftOpen
+                  !isShiftOpen || isOwnedByOther
                     ? "bg-[#F5F6F4] text-slate-400 border-[#E0E3DF] opacity-40 cursor-not-allowed"
                     : "bg-white hover:bg-slate-100 active:scale-95 text-[#242B28] border-[#E0E3DF] cursor-pointer"
                 }`}
@@ -1239,20 +1236,21 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
 
               <button
                 type="button"
-                disabled={!isShiftOpen}
+                disabled={!isShiftOpen || isOwnedByOther}
                 onClick={() => {
                   if (!isShiftOpen) {
                     onOpenShift?.();
                     return;
                   }
+                  if (isOwnedByOther) return;
                   handleCloseSession();
                 }}
                 className={`h-9 rounded-xl border font-bold text-xs flex items-center justify-center gap-1.5 transition ${
-                  !isShiftOpen
+                  !isShiftOpen || isOwnedByOther
                     ? "bg-rose-50 text-slate-400 border-rose-200 opacity-40 cursor-not-allowed"
                     : "bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-600 border-rose-200 cursor-pointer"
                 }`}
-                title="Cancel table if guests left without ordering"
+                title={isOwnedByOther ? `Only ${matchedTable.assigned_waiter} or a manager can clear this table` : 'Cancel table if guests left without ordering'}
               >
                 <Trash2 className="w-3.5 h-3.5 text-rose-600" />
                 <span>Clear Table</span>
@@ -1314,17 +1312,19 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                disabled={!isShiftOpen}
+                disabled={!isShiftOpen || isOwnedByOther}
                 onClick={() => {
                   if (!isShiftOpen) {
                     onOpenShift?.();
                     return;
                   }
+                  if (isOwnedByOther) return;
                   setIsTransferMode(true);
                   setTransferTargetInput('');
                 }}
+                title={isOwnedByOther ? `Only ${matchedTable.assigned_waiter} or a manager can transfer this table` : 'Transfer Table'}
                 className={`h-9 rounded-xl border font-black text-xs flex items-center justify-center gap-1.5 transition active:scale-95 ${
-                  !isShiftOpen
+                  !isShiftOpen || isOwnedByOther
                     ? "bg-[#F5F6F4] text-slate-400 border-[#E0E3DF] opacity-40 cursor-not-allowed"
                     : "bg-white hover:bg-slate-100 text-[#242B28] border-[#E0E3DF] cursor-pointer"
                 }`}
@@ -1358,12 +1358,13 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
             {(
               <button
                 type="button"
-                disabled={!occOrder || !fireState?.canFire || !onFireOrder || !isShiftOpen}
+                disabled={!occOrder || !fireState?.canFire || !onFireOrder || !isShiftOpen || isOwnedByOther}
                 onClick={() => {
                   if (!isShiftOpen) {
                     onOpenShift?.();
                     return;
                   }
+                  if (isOwnedByOther) return;
                   if (occOrder) onFireOrder?.(occOrder);
                 }}
                 className="w-full h-9 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-black text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer"
@@ -1375,14 +1376,14 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
             {isOwnedByOther && (
               <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 font-bold flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                <span>Assigned to {matchedTable.assigned_waiter}. Only creator can edit.</span>
+                <span>Assigned to {matchedTable.assigned_waiter}. View basket & print bill only.</span>
               </div>
             )}
 
-            {/* PRIMARY BUTTON at bottom: OPEN / EDIT ORDER IN POS */}
+            {/* PRIMARY BUTTON at bottom: OPEN / EDIT ORDER IN POS (or VIEW BASKET READ-ONLY) */}
             <button
               type="button"
-              disabled={!isShiftOpen || isOwnedByOther}
+              disabled={!isShiftOpen}
               onClick={() => {
                 if (!isShiftOpen) {
                   onOpenShift?.();
@@ -1392,15 +1393,17 @@ export const TableKeypadPanel: React.FC<TableKeypadPanelProps> = ({
               }}
               style={isShiftOpen && !isOwnedByOther ? { backgroundColor: primaryColor, color: primaryText } : undefined}
               className={`w-full h-10 font-black text-xs sm:text-sm rounded-xl transition-all shadow flex items-center justify-center gap-2 ${
-                !isShiftOpen || isOwnedByOther
+                !isShiftOpen
                   ? "bg-slate-200 text-slate-500 opacity-60 cursor-not-allowed"
+                  : isOwnedByOther
+                  ? "bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 active:scale-95 cursor-pointer"
                   : "hover:opacity-90 active:scale-95 cursor-pointer"
               }`}
             >
               {isOwnedByOther ? (
                 <>
-                  <Lock className="w-4 h-4 text-slate-500" />
-                  <span>🔒 Locked ({matchedTable.assigned_waiter})</span>
+                  <Lock className="w-4 h-4 text-amber-700" />
+                  <span>👁️ View Basket (Read-Only)</span>
                 </>
               ) : (
                 <span>📝 Open / Edit Order in POS</span>
