@@ -83,6 +83,12 @@ import {
 } from 'lucide-react';
 import { PwaInstallModal } from '../pos/components/PwaInstallModal';
 import { ProductSearchModal } from '../pos/components/ProductSearchModal';
+import { StaffMealEmployeeModal } from '../pos/components/StaffMealEmployeeModal';
+import {
+  isStaffMealProduct,
+  hasStaffMealItems,
+  type StaffMealEmployee
+} from '../pos/services/staffMealService';
 
 const safeTimeoutSignal = (ms: number) => typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
 
@@ -106,6 +112,8 @@ interface TicketItem {
   item_added_by?: string;
   item_added_by_id?: string;
   concept_id?: string;
+  category_name?: string;
+  is_staff_meal?: boolean;
 }
 
 interface ActiveTableContext {
@@ -130,6 +138,10 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
   // View state: 'floor' | 'ticket' & Active Table Context (declared at top to prevent TDZ ReferenceError)
   const [view, setView] = useState<'floor' | 'ticket'>('floor');
   const [activeTableContext, setActiveTableContext] = useState<ActiveTableContext | null>(null);
+
+  // Staff Meal special process state (mandatory employee selection + Credit only)
+  const [selectedStaffMealEmployee, setSelectedStaffMealEmployee] = useState<StaffMealEmployee | null>(null);
+  const [isStaffMealModalOpen, setIsStaffMealModalOpen] = useState<boolean>(false);
 
   // Tablet Lock Screen state (Fast Handover between servers)
   const [isLocked, setIsLocked] = useState<boolean>(() => {
@@ -339,6 +351,19 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
   // Table Ticket Items
   const [ticketItems, setTicketItems] = useState<TicketItem[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Detect whether the active ticket contains any Staff Meal category item
+  const hasStaffMealItem = useMemo(
+    () => hasStaffMealItems(ticketItems, products, categories),
+    [ticketItems, products, categories]
+  );
+
+  // Clear selected employee when all Staff Meal items are removed from the ticket
+  useEffect(() => {
+    if (!hasStaffMealItem && selectedStaffMealEmployee) {
+      setSelectedStaffMealEmployee(null);
+    }
+  }, [hasStaffMealItem, selectedStaffMealEmployee]);
 
   // Inline +/- stepper editor state for quantity
   const [activeQtyEditorLineId, setActiveQtyEditorLineId] = useState<string | null>(null);
@@ -613,6 +638,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
 
     setActiveTableContext(tableCtx);
     setTicketItems([]);
+    setSelectedStaffMealEmployee(null);
     setView('ticket');
     setIsTableLoading(Boolean(orderId || !isNewlyCreated));
 
@@ -676,6 +702,19 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
             };
           });
           setTicketItems(mapped);
+          const existingCustName = String(ord.customer_name || '').trim();
+          const isGenericCust =
+            !existingCustName ||
+            existingCustName.toLowerCase().startsWith('table ') ||
+            ['direct order', 'walk-in', 'walk in', 'guest', 'pickup customer'].includes(existingCustName.toLowerCase());
+          if (!isGenericCust && hasStaffMealItems(mapped, products, categories)) {
+            setSelectedStaffMealEmployee({
+              id: `existing-${existingCustName.toLowerCase()}`,
+              name: existingCustName,
+              phone: ord.customer_phone || null,
+              source: 'employees',
+            });
+          }
         }
       } catch (err) {
         console.error('Failed to load table items:', err);
@@ -705,6 +744,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
     setView('floor');
     setActiveTableContext(null);
     setTicketItems([]);
+    setSelectedStaffMealEmployee(null);
     refreshFloorTablesList().catch(() => {});
   };
 
@@ -752,6 +792,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
   };
 
   const doAddItem = (product: PosProduct | { id: any; name: string; unit_price_usd: number }) => {
+    const isStaffMeal = isStaffMealProduct(product, categories);
     // If user clicks on product menu again, it increments qty!
     const existingIndex = ticketItems.findIndex(
       it => !it.isOrdered && !it.isHoldSeparator && String(it.product_id) === String(product.id) && !it.note
@@ -776,9 +817,15 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
         note: '',
         isOrdered: false,
         item_added_by: currentUser?.name || 'Waiter',
-        item_added_by_id: currentUser?.id || null
+        item_added_by_id: currentUser?.id || null,
+        category_name: (product as any).category_name,
+        is_staff_meal: isStaffMeal
       };
       setTicketItems(prev => [...prev, newItem]);
+    }
+
+    if (isStaffMeal && !selectedStaffMealEmployee) {
+      setIsStaffMealModalOpen(true);
     }
   };
 
@@ -1262,6 +1309,13 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
       return;
     }
 
+    // Staff Meal special process: employee must be selected as customer before placing order
+    if (hasStaffMealItem && !selectedStaffMealEmployee) {
+      showNotification('⚠️ Staff Meal requires selecting an employee as customer before placing the order.', 'error');
+      setIsStaffMealModalOpen(true);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const calculatedSubtotal = ticketItems.reduce((acc, item) => {
@@ -1273,8 +1327,9 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
       }, 0);
 
       const resolvedConcept = activeTableContext?.conceptId || activeConceptId || '00000000-0000-0000-0000-000000000001';
+      const isStaffMealCreditOrder = Boolean(hasStaffMealItem && selectedStaffMealEmployee);
 
-      const orderPayload = {
+      const orderPayload: any = {
         branch_id: branchId,
         restaurant_id: restaurantId,
         concept_id: resolvedConcept,
@@ -1285,8 +1340,24 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
         waiter_reference: activeTableContext?.waiterName || currentUser?.name || 'Waiter',
         cashierName: currentUser?.name || 'Waiter',
         orderSource: 'POS',
-        paymentMethod: 'Cash',
-        status: 'held',
+        paymentMethod: isStaffMealCreditOrder ? 'On Account' : 'Cash',
+        payment_method: isStaffMealCreditOrder ? 'On Account' : 'Cash',
+        ...(isStaffMealCreditOrder
+          ? {
+              customerName: selectedStaffMealEmployee!.name,
+              customer_name: selectedStaffMealEmployee!.name,
+              customerPhone: selectedStaffMealEmployee!.phone || undefined,
+              payment_status: 'paid',
+              is_inventory_commit: true,
+              tendered_amount: calculatedSubtotal,
+              tendered_currency: 'USD',
+              change_amount: 0,
+              change_currency: 'USD',
+              special_instructions: '[STAFF_MEAL_CREDIT]',
+              scheduled_note: '[STAFF_MEAL_CREDIT]',
+            }
+          : {}),
+        status: isStaffMealCreditOrder ? 'completed' : 'held',
         subtotal: calculatedSubtotal,
         total: calculatedSubtotal,
         items: ticketItems.map(item => ({
@@ -1321,22 +1392,76 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
         }
       }
 
-      // 1. Persist order to server first so floor view immediately shows saved items
+      // 1. Persist order to server first so floor view immediately reflects the order
       let savedOrderId: number | string | undefined = targetOrderId || undefined;
-      const syncPayload = {
-        heldOrderId: targetOrderId,
-        orderPayload,
-        activeTableContext: capturedContext,
-        isDineIn: true
-      };
-      try {
-        const syncRes = await executeHoldSyncNow(syncPayload);
-        if (syncRes?.orderId) {
-          savedOrderId = syncRes.orderId;
+      if (isStaffMealCreditOrder) {
+        const hasRealOrderId = Boolean(
+          targetOrderId &&
+          !String(targetOrderId).startsWith('TMP-') &&
+          !String(targetOrderId).startsWith('local-')
+        );
+        try {
+          if (hasRealOrderId) {
+            const upd = await updateDirectOrderStatus(targetOrderId!, orderPayload);
+            if (!upd.success) throw new Error(upd.error || 'Failed to save staff meal credit order');
+          } else {
+            const crt = await createDirectOrder(orderPayload);
+            if (!crt.success) throw new Error(crt.error || 'Failed to create staff meal credit order');
+            savedOrderId = crt.order?.id || crt.orderId || savedOrderId;
+          }
+          // Close the table session immediately so the Staff Meal order cannot be paid in cash
+          if (capturedContext?.sessionId) {
+            await closeTableSession(
+              capturedContext.sessionId,
+              savedOrderId ? Number(savedOrderId) : undefined
+            ).catch(() => {});
+          }
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('flow:table_settled', {
+              detail: {
+                tableCode: capturedContext?.tableCode,
+                tableId: capturedContext?.tableId,
+                sessionId: capturedContext?.sessionId,
+                orderId: savedOrderId
+              }
+            }));
+            window.dispatchEvent(new CustomEvent('flow:order_settled', {
+              detail: {
+                orderId: savedOrderId,
+                tableCode: capturedContext?.tableCode,
+                tableId: capturedContext?.tableId
+              }
+            }));
+          }
+        } catch (creditErr) {
+          console.warn('[PosWaiterScreen] Direct staff meal credit save failed, queueing for background retry:', creditErr);
+          enqueueSyncTask('payment', {
+            targetOrderId,
+            directPayload: orderPayload,
+            isDineIn: true,
+            settledSessionId: capturedContext?.sessionId,
+            settledTableId: capturedContext?.tableId,
+            settledTableCode: capturedContext?.tableCode,
+            isAdvancePayment: false,
+            shiftCashMovement: null
+          });
         }
-      } catch (syncErr) {
-        console.warn('[PosWaiterScreen] Direct save failed, queueing for background retry:', syncErr);
-        enqueueSyncTask('hold', syncPayload);
+      } else {
+        const syncPayload = {
+          heldOrderId: targetOrderId,
+          orderPayload,
+          activeTableContext: capturedContext,
+          isDineIn: true
+        };
+        try {
+          const syncRes = await executeHoldSyncNow(syncPayload);
+          if (syncRes?.orderId) {
+            savedOrderId = syncRes.orderId;
+          }
+        } catch (syncErr) {
+          console.warn('[PosWaiterScreen] Direct save failed, queueing for background retry:', syncErr);
+          enqueueSyncTask('hold', syncPayload);
+        }
       }
 
       // 2. Dispatch printer tickets in background
@@ -1351,6 +1476,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
             concept_name: resolvedConceptName,
             table_label: capturedContext?.tableCode,
             table_code: capturedContext?.tableCode,
+            customer_name: isStaffMealCreditOrder ? selectedStaffMealEmployee!.name : undefined,
             guest_count: capturedContext?.guestCount || 1,
             waiter_name: currentUser?.name || 'Waiter',
             service_type: 'dine_in'
@@ -1367,10 +1493,19 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
       }
 
       // 3. Notify & navigate back to floor after DB save confirmed
-      showNotification(`📤 Order sent to kitchen for Table ${capturedContext?.tableCode}!`, 'success');
+      showNotification(
+        isStaffMealCreditOrder
+          ? `🍽️ Staff Meal sent to kitchen & saved as Credit for ${selectedStaffMealEmployee!.name}!`
+          : `📤 Order sent to kitchen for Table ${capturedContext?.tableCode}!`,
+        'success'
+      );
       setView('floor');
       setActiveTableContext(null);
       setTicketItems([]);
+      setSelectedStaffMealEmployee(null);
+      if (isStaffMealCreditOrder) {
+        refreshFloorTablesList().catch(() => {});
+      }
     } catch (err: any) {
       console.error('Failed to send order to kitchen:', err);
       showNotification(err?.message || 'Error sending order to kitchen.', 'error');
@@ -1411,6 +1546,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
       }
     } else {
       // Adding new customized item
+      const isStaffMeal = isStaffMealProduct(modifyingProduct, categories);
       const newLineId = 'line-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7);
       const newItem: TicketItem = {
         line_item_id: newLineId,
@@ -1423,9 +1559,14 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
         isHoldSeparator: false,
         isOrdered: false,
         item_added_by: currentUser?.name || 'Waiter',
-        item_added_by_id: currentUser?.id || null
+        item_added_by_id: currentUser?.id || null,
+        category_name: (modifyingProduct as any).category_name,
+        is_staff_meal: isStaffMeal
       };
       setTicketItems(prev => [...prev, newItem]);
+      if (isStaffMeal && !selectedStaffMealEmployee) {
+        setIsStaffMealModalOpen(true);
+      }
     }
 
     setIsModifierModalOpen(false);
@@ -2258,6 +2399,39 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                 )}
               </div>
 
+              {/* Staff Meal Employee Banner (Required for Staff Meal Category) */}
+              {hasStaffMealItem && (
+                <div
+                  className={`px-3 py-2 border-t flex items-center justify-between gap-2 shrink-0 ${
+                    selectedStaffMealEmployee
+                      ? 'bg-amber-50 border-amber-200 text-amber-950'
+                      : 'bg-rose-50 border-rose-200 text-rose-900'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                      <span>🍽️ Staff Meal • Credit Only</span>
+                    </div>
+                    <div className="text-xs font-black truncate mt-0.5">
+                      {selectedStaffMealEmployee
+                        ? `Customer: ${selectedStaffMealEmployee.name}`
+                        : '⚠️ Select an employee to place order'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsStaffMealModalOpen(true)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black shrink-0 cursor-pointer transition active:scale-95 ${
+                      selectedStaffMealEmployee
+                        ? 'bg-white border border-amber-300 text-amber-900 hover:bg-amber-100'
+                        : 'bg-rose-600 text-white hover:bg-rose-700 shadow-xs'
+                    }`}
+                  >
+                    {selectedStaffMealEmployee ? 'Change' : 'Select Employee'}
+                  </button>
+                </div>
+              )}
+
               {/* Bottom Touch Action Bar: Waiters can Print Bill & Send to Kitchen */}
               <div className="p-3 bg-white border-t border-[#E0E3DF] shrink-0 shadow-sm">
                 <div className="grid grid-cols-2 gap-2">
@@ -2276,12 +2450,26 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
                     type="button"
                     onClick={handleSendToKitchen}
                     disabled={isSubmitting || ticketItems.length === 0 || Boolean(isOtherWaiterTable && !isCurrentUserManager)}
-                    style={{ backgroundColor: primaryColor, color: primaryText }}
+                    style={
+                      hasStaffMealItem
+                        ? { backgroundColor: selectedStaffMealEmployee ? '#d97706' : '#e11d48', color: '#ffffff' }
+                        : { backgroundColor: primaryColor, color: primaryText }
+                    }
                     className="py-3 px-2 rounded-xl font-black text-xs flex items-center justify-center gap-2 transition active:scale-95 shadow-md disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer hover:opacity-95"
-                    title="Send order to kitchen and KDS"
+                    title={
+                      hasStaffMealItem
+                        ? 'Send Staff Meal to kitchen and save as Credit (no cash payment)'
+                        : 'Send order to kitchen and KDS'
+                    }
                   >
                     <Send className="w-4 h-4" />
-                    <span className="truncate">Send Order</span>
+                    <span className="truncate">
+                      {hasStaffMealItem
+                        ? selectedStaffMealEmployee
+                          ? 'Save as Credit'
+                          : 'Select Employee'
+                        : 'Send Order'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -2437,6 +2625,19 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
         product={previewProduct?.product || null}
         isUnavailable={previewProduct?.isUnavailable}
         onClose={() => setPreviewProduct(null)}
+      />
+
+      {/* STAFF MEAL EMPLOYEE SELECTION MODAL (MANDATORY CUSTOMER FOR STAFF MEAL) */}
+      <StaffMealEmployeeModal
+        isOpen={isStaffMealModalOpen}
+        onClose={() => setIsStaffMealModalOpen(false)}
+        onSelectEmployee={(emp) => {
+          setSelectedStaffMealEmployee(emp);
+          showNotification(`👤 Staff Meal assigned to ${emp.name} (Credit Only)`, 'info');
+        }}
+        selectedEmployee={selectedStaffMealEmployee}
+        restaurantId={restaurantId}
+        branchName={branchName}
       />
 
       {/* WAITER SHIFT HANDOVER MODAL (TRANSFER ALL TABLES BETWEEN WAITERS WITH PIN APPROVAL) */}

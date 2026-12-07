@@ -76,6 +76,9 @@ export interface TerminalPaymentModalProps {
   }) => Promise<void>;
   isShiftOpen?: boolean;
   onOpenShift?: () => void;
+  isStaffMealOrder?: boolean;
+  staffMealEmployeeName?: string;
+  onOpenStaffMealPicker?: () => void;
 }
 
 type PaymentMethodKey = "cash_usd" | "cash_lbp" | "whish" | "on_account";
@@ -110,7 +113,10 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   onPrintBill,
   onHoldOrder,
   isShiftOpen = true,
-  onOpenShift
+  onOpenShift,
+  isStaffMealOrder = false,
+  staffMealEmployeeName = "",
+  onOpenStaffMealPicker
 }) => {
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodKey>("cash_usd");
   const [tenderInput, setTenderInput] = useState<string>("");
@@ -154,19 +160,23 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   const rate = exchangeRate && exchangeRate > 0 ? exchangeRate : 90000;
   const totalLbp = useMemo(() => Math.round(totalUsd * rate), [totalUsd, rate]);
 
-  // Always default to Cash USD whenever the payment modal opens
+  // Always default to Cash USD whenever the payment modal opens — EXCEPT Staff Meal orders which are Credit Only
   useEffect(() => {
     if (isOpen) {
-      setSelectedMethod("cash_usd");
+      setSelectedMethod(isStaffMealOrder ? "on_account" : "cash_usd");
     }
-  }, [isOpen]);
+  }, [isOpen, isStaffMealOrder]);
 
   // Reset tender input, client name, and schedule when modal opens or method changes
   useEffect(() => {
     if (!isOpen) return;
     setIsAdvancePayment(false);
-    const cleanName = sanitizeClientName(customerName);
-    setCreditClientName(cleanName || (tableCode ? `Table ${tableCode}` : ""));
+    const cleanName = sanitizeClientName(isStaffMealOrder ? (staffMealEmployeeName || customerName) : customerName);
+    setCreditClientName(
+      isStaffMealOrder
+        ? cleanName
+        : (cleanName || (tableCode ? `Table ${tableCode}` : ""))
+    );
     setCreditClientPhone(customerPhone || "");
     setClientSearchQuery("");
     setClientSearchResults([]);
@@ -177,7 +187,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
     setReturnedUsdInput('');
     setCashInputTarget('tender');
     setTenderInput(selectedMethod === 'cash_usd' || selectedMethod === 'cash_lbp' ? '' : totalUsd.toFixed(2));
-  }, [isOpen, selectedMethod, totalUsd, totalLbp, customerName, customerPhone, tableCode, scheduledOrderDate, scheduledOrderTime, scheduledOrderNote]);
+  }, [isOpen, selectedMethod, totalUsd, totalLbp, customerName, customerPhone, tableCode, scheduledOrderDate, scheduledOrderTime, scheduledOrderNote, isStaffMealOrder, staffMealEmployeeName]);
 
   // Client search handler (supports Name and Phone modes with Lebanese phone normalization)
   const handleClientSearch = async (query: string, modeOverride?: "name" | "phone") => {
@@ -347,6 +357,9 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   // Determine if payment is valid to confirm
   const canConfirm = (() => {
     if (isSubmitting || isShiftOpen === false) return false;
+    if (isStaffMealOrder) {
+      return selectedMethod === "on_account" && creditClientName.trim().length > 0;
+    }
     if (['cash_usd', 'cash_lbp'].includes(selectedMethod) && (!splitChange.valid || !Number.isFinite(Number(tenderInput)) || Number(tenderInput) < 0)) return false;
     if (selectedMethod === "on_account") return creditClientName.trim().length > 0;
     if (totalUsd <= 0) return true;
@@ -637,17 +650,38 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
 
           {/* PAYMENT METHOD SELECTOR */}
           <div className="flex-shrink-0">
+            {isStaffMealOrder && (
+              <div className="mb-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center justify-between gap-2 shadow-xs">
+                <div className="text-xs font-black flex items-center gap-1.5">
+                  <span>🍽️</span>
+                  <span>Staff Meal Order — Credit Only (No Cash Payment)</span>
+                </div>
+                {onOpenStaffMealPicker && (
+                  <button
+                    type="button"
+                    onClick={onOpenStaffMealPicker}
+                    className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-black cursor-pointer shrink-0"
+                  >
+                    {creditClientName ? 'Change Employee' : 'Select Employee'}
+                  </button>
+                )}
+              </div>
+            )}
             <label className="text-[11px] font-black uppercase tracking-wider text-slate-700 mb-1.5 block">
               Choose Payment Currency & Method:
             </label>
             <div className="grid grid-cols-4 gap-2">
               <button
                 type="button"
-                onClick={() => setSelectedMethod("cash_usd")}
-                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                  selectedMethod === "cash_usd"
-                    ? "bg-emerald-50 border-[#1e5c4f] text-[#1e5c4f] shadow-xs ring-2 ring-[#1e5c4f]/20"
-                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs"
+                disabled={isStaffMealOrder}
+                onClick={() => !isStaffMealOrder && setSelectedMethod("cash_usd")}
+                title={isStaffMealOrder ? "Cash payment is disabled for Staff Meal orders" : undefined}
+                className={`p-2.5 rounded-xl border text-left transition-all ${
+                  isStaffMealOrder
+                    ? "bg-slate-100 border-slate-200 text-slate-400 opacity-45 cursor-not-allowed"
+                    : selectedMethod === "cash_usd"
+                    ? "bg-emerald-50 border-[#1e5c4f] text-[#1e5c4f] shadow-xs ring-2 ring-[#1e5c4f]/20 cursor-pointer"
+                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs cursor-pointer"
                 }`}
               >
                 <div className="flex items-center justify-between mb-0.5">
@@ -658,17 +692,21 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 </div>
                 <div className="text-xs font-black truncate">Cash USD</div>
                 <div className="text-[10px] text-slate-500 font-mono">
-                  ${totalUsd.toFixed(2)}
+                  {isStaffMealOrder ? "Disabled" : `$${totalUsd.toFixed(2)}`}
                 </div>
               </button>
 
               <button
                 type="button"
-                onClick={() => setSelectedMethod("cash_lbp")}
-                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                  selectedMethod === "cash_lbp"
-                    ? "bg-emerald-50 border-[#1e5c4f] text-[#1e5c4f] shadow-xs ring-2 ring-[#1e5c4f]/20"
-                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs"
+                disabled={isStaffMealOrder}
+                onClick={() => !isStaffMealOrder && setSelectedMethod("cash_lbp")}
+                title={isStaffMealOrder ? "Cash payment is disabled for Staff Meal orders" : undefined}
+                className={`p-2.5 rounded-xl border text-left transition-all ${
+                  isStaffMealOrder
+                    ? "bg-slate-100 border-slate-200 text-slate-400 opacity-45 cursor-not-allowed"
+                    : selectedMethod === "cash_lbp"
+                    ? "bg-emerald-50 border-[#1e5c4f] text-[#1e5c4f] shadow-xs ring-2 ring-[#1e5c4f]/20 cursor-pointer"
+                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs cursor-pointer"
                 }`}
               >
                 <div className="flex items-center justify-between mb-0.5">
@@ -679,17 +717,21 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 </div>
                 <div className="text-xs font-black truncate">Cash LBP</div>
                 <div className="text-[10px] text-slate-500 font-mono truncate">
-                  {totalLbp.toLocaleString()} L.L.
+                  {isStaffMealOrder ? "Disabled" : `${totalLbp.toLocaleString()} L.L.`}
                 </div>
               </button>
 
               <button
                 type="button"
-                onClick={() => setSelectedMethod("whish")}
-                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                  selectedMethod === "whish"
-                    ? "bg-purple-50 border-purple-600 text-purple-900 shadow-xs ring-2 ring-purple-500/20"
-                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs"
+                disabled={isStaffMealOrder}
+                onClick={() => !isStaffMealOrder && setSelectedMethod("whish")}
+                title={isStaffMealOrder ? "Only Credit (On Account) is allowed for Staff Meal orders" : undefined}
+                className={`p-2.5 rounded-xl border text-left transition-all ${
+                  isStaffMealOrder
+                    ? "bg-slate-100 border-slate-200 text-slate-400 opacity-45 cursor-not-allowed"
+                    : selectedMethod === "whish"
+                    ? "bg-purple-50 border-purple-600 text-purple-900 shadow-xs ring-2 ring-purple-500/20 cursor-pointer"
+                    : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs cursor-pointer"
                 }`}
               >
                 <div className="flex items-center justify-between mb-0.5">
@@ -699,7 +741,9 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                   </span>
                 </div>
                 <div className="text-xs font-black truncate">Whish</div>
-                <div className="text-[10px] text-slate-500 font-mono">Transfer</div>
+                <div className="text-[10px] text-slate-500 font-mono">
+                  {isStaffMealOrder ? "Disabled" : "Transfer"}
+                </div>
               </button>
 
               <button
@@ -718,7 +762,9 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                   </span>
                 </div>
                 <div className="text-xs font-black truncate">On Account</div>
-                <div className="text-[10px] text-slate-500 font-mono">Client</div>
+                <div className="text-[10px] text-slate-500 font-mono">
+                  {isStaffMealOrder ? "Staff Meal" : "Client"}
+                </div>
               </button>
             </div>
           </div>

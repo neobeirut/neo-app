@@ -604,6 +604,9 @@ export async function updateDirectOrderStatus(orderId: number | string, patch: a
     for (const key of ['status','payment_method','customer_name','special_instructions','tendered_amount','tendered_currency','change_amount','change_currency','is_scheduled','scheduled_for','scheduled_notes']) {
       if (patch[key] !== undefined) updateData[key] = patch[key];
     }
+    if (patch.payment_method === undefined && patch.paymentMethod !== undefined) updateData.payment_method = patch.paymentMethod;
+    if (patch.customer_name === undefined && patch.customerName !== undefined) updateData.customer_name = patch.customerName;
+    if (patch.customer_phone === undefined && patch.customerPhone !== undefined) updateData.customer_phone = patch.customerPhone;
     if (patch.subtotal !== undefined || patch.subtotal_amount !== undefined) updateData.subtotal_amount = patch.subtotal_amount ?? patch.subtotal;
     if (patch.total !== undefined || patch.total_amount !== undefined) updateData.total_amount = patch.total_amount ?? patch.total;
     if (Array.isArray(patch.items)) updateData.items_count = currentLines.reduce((sum, row) => sum + Number(row.quantity), 0);

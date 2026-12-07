@@ -49,6 +49,12 @@ import { VoidItemModal } from "../pos/components/VoidItemModal";
 import { OrdersHubScreen } from "../pos/orders/OrdersHubScreen";
 import { PaymentModal, RefundModal } from "../pos/payments";
 import { TerminalPaymentModal } from "../pos/components/TerminalPaymentModal";
+import { StaffMealEmployeeModal } from "../pos/components/StaffMealEmployeeModal";
+import {
+  isStaffMealProduct,
+  hasStaffMealItems,
+  type StaffMealEmployee
+} from "../pos/services/staffMealService";
 import { ThermalReceiptPreviewModal, type ThermalReceiptData } from "../pos/components/ThermalReceiptPreviewModal";
 import { OpenItemModal, type OpenItemData } from "../pos/components/OpenItemModal";
 import { useRestaurantTheme } from "../pos/theme/useRestaurantTheme";
@@ -1265,6 +1271,21 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
   const [ticketItems, setTicketItems] = useState([]);
   const [editingOrderId, setEditingOrderId] = useState(null);
   const [editingOrderVersion, setEditingOrderVersion] = useState(null);
+
+  // Staff Meal special process state (mandatory employee selection + Credit only)
+  const [selectedStaffMealEmployee, setSelectedStaffMealEmployee] = useState<StaffMealEmployee | null>(null);
+  const [isStaffMealModalOpen, setIsStaffMealModalOpen] = useState<boolean>(false);
+
+  const hasStaffMealItem = useMemo(
+    () => hasStaffMealItems(ticketItems, products, categories),
+    [ticketItems, products, categories]
+  );
+
+  useEffect(() => {
+    if (!hasStaffMealItem && selectedStaffMealEmployee) {
+      setSelectedStaffMealEmployee(null);
+    }
+  }, [hasStaffMealItem, selectedStaffMealEmployee]);
 
   // Check if active table is already occupied / committed
   const isCurrentTableOccupied = useMemo(() => {
@@ -2758,6 +2779,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       handleOpenCustomization(product);
       return;
     }
+    const isStaffMeal = isStaffMealProduct(product, categories);
     const existingIndex = ticketItems.findIndex(
       (item) => !item.isOrdered && item.product_id === product.id && (!item.selectedCustomizations || item.selectedCustomizations.length === 0) && !item.note
     );
@@ -2789,11 +2811,18 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
           qty: 1,
           selectedCustomizations: [],
           note: "",
+          category_id: product.category_id,
+          category_name: product.category_name || product.category || "",
+          is_staff_meal: isStaffMeal,
           isOrdered: false,
           item_added_by: activeCashier?.name || user?.name || "Cashier",
           item_added_by_id: activeCashier?.id || user?.id || null
         },
       ]);
+    }
+
+    if (isStaffMeal && !selectedStaffMealEmployee) {
+      setIsStaffMealModalOpen(true);
     }
   };
 
@@ -3440,6 +3469,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       isBundle: isBundle,
       category_id: currentProduct.category_id,
       category_name: currentProduct.category_name || currentProduct.category || '',
+      is_staff_meal: isStaffMealProduct(currentProduct, categories),
       isOrdered: existing ? Boolean(existing.isOrdered) : false,
       item_added_by: existing?.item_added_by || activeCashier?.name || user?.name || "Cashier",
       item_added_by_id: existing?.item_added_by_id || activeCashier?.id || user?.id || null
@@ -3451,6 +3481,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       setTicketItems(updated);
     } else {
       setTicketItems([...ticketItems, newItem]);
+      if (newItem.is_staff_meal && !selectedStaffMealEmployee) {
+        setIsStaffMealModalOpen(true);
+      }
     }
 
     setActiveTabModal(null);
@@ -4529,6 +4562,14 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     if (!selectedChannel && !editingOrderId) {
       setSelectedChannel("POS");
     }
+    if (hasStaffMealItem) {
+      const resolvedStaffName = (selectedStaffMealEmployee?.name || overrideCustomerName || "").trim();
+      if (!selectedStaffMealEmployee && !resolvedStaffName) {
+        setValidationError("⚠️ Staff Meal requires selecting an employee as customer.");
+        setIsStaffMealModalOpen(true);
+        return false;
+      }
+    }
     const effectiveName = overrideCustomerName !== undefined ? overrideCustomerName : customerName;
     const isPickup = orderType === "pickup" || (selectedChannel || "").toLowerCase().includes("pick");
     const isDineIn = Boolean(activeTableContext);
@@ -4552,6 +4593,22 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       return;
     }
     if (ticketItems.length === 0) return;
+    if (hasStaffMealItem) {
+      if (!selectedStaffMealEmployee) {
+        setValidationError("⚠️ Staff Meal requires selecting an employee as customer.");
+        setIsStaffMealModalOpen(true);
+        return;
+      }
+      await handleFinalizePayment({
+        paymentMethod: "On Account",
+        tenderedAmount: total,
+        tenderedCurrency: "USD",
+        changeAmount: 0,
+        changeCurrency: "USD",
+        customerName: selectedStaffMealEmployee.name,
+      });
+      return;
+    }
     if (!validateOrder()) return;
     if (isOverdueShift && !editingOrderId && !activeTableContext?.orderId) { setIsOverdueModalOpen(true); return; }
     if (!isShiftOpen) {
@@ -4863,11 +4920,21 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       ? crypto.randomUUID()
       : "pay-" + Date.now() + "-" + Math.random().toString(36).substring(2, 7);
 
-    const actualPaymentMethod =
-      paymentDetails?.paymentMethod ||
-      (effectiveChannel === "Toters" ? "Toters" :
-       effectiveChannel === "NokNok" ? "NokNok" :
-       selectedPaymentMethod);
+    if (hasStaffMealItem) {
+      const resolvedStaffName = (selectedStaffMealEmployee?.name || paymentDetails?.customerName || "").trim();
+      if (!resolvedStaffName) {
+        setValidationError("⚠️ Staff Meal requires selecting an employee as customer.");
+        setIsStaffMealModalOpen(true);
+        return;
+      }
+    }
+
+    const actualPaymentMethod = hasStaffMealItem
+      ? "On Account"
+      : (paymentDetails?.paymentMethod ||
+         (effectiveChannel === "Toters" ? "Toters" :
+          effectiveChannel === "NokNok" ? "NokNok" :
+          selectedPaymentMethod));
 
     const isDineIn = Boolean(activeTableContext);
     const isPickupOrder = orderType === "pickup" || (effectiveChannel || "").toLowerCase().includes("pick");
@@ -4877,9 +4944,11 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       ? "Pickup Customer"
       : "Direct Order";
 
-    const finalCustomerName = (paymentDetails?.customerName && paymentDetails.customerName.trim() && paymentDetails.customerName.trim() !== ".")
-      ? paymentDetails.customerName.trim()
-      : ((customerName && customerName.trim() && customerName.trim() !== ".") ? customerName.trim() : fallbackCustomer);
+    const finalCustomerName = hasStaffMealItem
+      ? (selectedStaffMealEmployee?.name || paymentDetails?.customerName?.trim() || customerName.trim())
+      : ((paymentDetails?.customerName && paymentDetails.customerName.trim() && paymentDetails.customerName.trim() !== ".")
+          ? paymentDetails.customerName.trim()
+          : ((customerName && customerName.trim() && customerName.trim() !== ".") ? customerName.trim() : fallbackCustomer));
     const isAdvance = Boolean(paymentDetails?.isAdvancePayment);
     const targetOrderId = editingOrderId || activeTableContext?.orderId;
     const isTotersOrder = effectiveChannel === 'Toters' || (actualPaymentMethod || '').toLowerCase().includes('toter');
@@ -5219,6 +5288,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setIsTerminalPaymentModalOpen(false);
     setActiveTableContext(null);
     setTicketItems([]);
+    setSelectedStaffMealEmployee(null);
     setCustomerName("");
     setCustomerPhone("");
     setDeliveryAddress("");
@@ -6411,6 +6481,11 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                         setIsOverdueModalOpen(true);
                         return;
                       }
+                      if (hasStaffMealItem && !selectedStaffMealEmployee) {
+                        setValidationError("⚠️ Staff Meal requires selecting an employee as customer.");
+                        setIsStaffMealModalOpen(true);
+                        return;
+                      }
                       if (["toters", "noknok"].includes((selectedChannel || "").toLowerCase())) {
                         if (!customerName || !customerName.trim() || customerName === 'Pickup Customer') {
                           setValidationError(`⚠️ Customer name is required for ${selectedChannel} orders`);
@@ -6458,8 +6533,15 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                         setIsOpenShiftModalOpen(true);
                         return;
                       }
+                      if (hasStaffMealItem && !selectedStaffMealEmployee) {
+                        setValidationError("⚠️ Staff Meal requires selecting an employee as customer.");
+                        setIsStaffMealModalOpen(true);
+                        return;
+                      }
                       if (!validateOrder()) {
-                        alert("⚠️ Customer name is required for delivery orders.");
+                        if (!hasStaffMealItem) {
+                          alert("⚠️ Customer name is required for delivery orders.");
+                        }
                         return;
                       }
                       handleHoldOrder();
@@ -7078,6 +7160,39 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
           {/* CHECKOUT SUMMARY & PAY & PRINT AREA */}
           <div className="p-2.5 sm:p-3 border-t border-[#E0E3DF] bg-white text-[#242B28] space-y-2 flex-shrink-0">
+            {/* Staff Meal Employee Banner (Credit Only, No Cash Payment) */}
+            {hasStaffMealItem && (
+              <div
+                className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${
+                  selectedStaffMealEmployee
+                    ? "bg-amber-50 border-amber-300 text-amber-950"
+                    : "bg-rose-50 border-rose-300 text-rose-900"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[10px] font-black uppercase tracking-wider">
+                    🍽️ Staff Meal • Credit Only (No Cash)
+                  </div>
+                  <div className="text-xs font-black truncate mt-0.5">
+                    {selectedStaffMealEmployee
+                      ? `Employee: ${selectedStaffMealEmployee.name}`
+                      : "⚠️ Select an employee as customer to place order"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsStaffMealModalOpen(true)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-black shrink-0 cursor-pointer transition ${
+                    selectedStaffMealEmployee
+                      ? "bg-white border border-amber-300 text-amber-900 hover:bg-amber-100"
+                      : "bg-rose-600 text-white hover:bg-rose-700"
+                  }`}
+                >
+                  {selectedStaffMealEmployee ? "Change" : "Select Employee"}
+                </button>
+              </div>
+            )}
+
             {/* Validation Alert */}
             {validationError && (
               <div className="bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-1.5 rounded-lg flex items-center justify-between">
@@ -8468,12 +8583,30 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
 
 
+      {/* STAFF MEAL EMPLOYEE SELECTION MODAL (MANDATORY CUSTOMER FOR STAFF MEAL) */}
+      <StaffMealEmployeeModal
+        isOpen={isStaffMealModalOpen}
+        onClose={() => setIsStaffMealModalOpen(false)}
+        onSelectEmployee={(emp) => {
+          setSelectedStaffMealEmployee(emp);
+          setCustomerName(emp.name);
+          if (emp.phone) setCustomerPhone(emp.phone);
+          setValidationError("");
+        }}
+        selectedEmployee={selectedStaffMealEmployee}
+        restaurantId={currentRestaurantId}
+        branchName={currentBranchName}
+      />
+
       {/* TERMINAL PAYMENT & DUAL CURRENCY CHANGE MODAL */}
       <TerminalPaymentModal
         isOpen={isTerminalPaymentModalOpen}
         onClose={() => setIsTerminalPaymentModalOpen(false)}
         isShiftOpen={isShiftOpen}
         onOpenShift={() => setIsOpenShiftModalOpen(true)}
+        isStaffMealOrder={hasStaffMealItem}
+        staffMealEmployeeName={selectedStaffMealEmployee?.name || ""}
+        onOpenStaffMealPicker={() => setIsStaffMealModalOpen(true)}
         totalUsd={total}
         subtotal={subtotal}
         discountAmount={discountAmount}
