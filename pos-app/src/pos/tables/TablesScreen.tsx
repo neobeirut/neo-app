@@ -390,7 +390,7 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
         tableCode,
         order.rawOrder?.session_id || undefined,
         order.guestCount || 1,
-        order.waiterName || cashierName,
+        order.waiterName || undefined,
         order.rawOrder?.table_id || undefined,
         false
       );
@@ -532,7 +532,7 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
           table.table_code,
           table.current_session_id || undefined,
           table.guest_count || 1,
-          table.assigned_waiter || cashierName,
+          table.assigned_waiter || undefined,
           table.id,
           false
         );

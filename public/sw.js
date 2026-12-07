@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flow-admin-cache-v10';
+const CACHE_NAME = 'flow-admin-cache-v11';
 
 const PRECACHE_ASSETS = [
   '/',

@@ -349,11 +349,34 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
   const [customerSearchTab, setCustomerSearchTab] = useState<'phone' | 'name'>('phone');
   const [isCustomerSearchOpen, setIsCustomerSearchOpen] = useState(false);
 
-  // Admin & Role helper
-  const currentUserRole = (activeCashier?.role || user?.role || '').toLowerCase();
-  const isManager = currentUserRole === 'admin' || currentUserRole === 'manager' || currentUserRole === 'superadmin' || currentUserRole === 'supervisor' || currentUserRole === 'floor_supervisor' || Boolean(user?.is_super_admin) || Boolean(user?.is_manager) || Boolean(activeCashier?.is_manager);
-  const isAdmin = currentUserRole === 'admin' || currentUserRole === 'superadmin' || Boolean(user?.is_super_admin) || Boolean((user as any)?.is_admin) || Boolean((activeCashier as any)?.is_admin);
-  const isTableAdmin = isAdmin || isManager || Boolean(user?.can_manage_tables);
+  // Admin & Role helper (evaluate strictly against activeCashier when unlocked via PIN, never leak device owner flags onto a waiter)
+  const effectivePosStaff = activeCashier || user;
+  const currentUserRole = (effectivePosStaff?.role || '').toLowerCase();
+  const isManager =
+    currentUserRole === 'admin' ||
+    currentUserRole === 'manager' ||
+    currentUserRole === 'superadmin' ||
+    currentUserRole === 'supervisor' ||
+    currentUserRole === 'floor_supervisor' ||
+    Boolean((effectivePosStaff as any)?.is_super_admin) ||
+    Boolean((effectivePosStaff as any)?.is_manager);
+  const isAdmin =
+    currentUserRole === 'admin' ||
+    currentUserRole === 'superadmin' ||
+    Boolean((effectivePosStaff as any)?.is_super_admin) ||
+    Boolean((effectivePosStaff as any)?.is_admin);
+  const isTableAdmin = isAdmin || isManager || Boolean((effectivePosStaff as any)?.can_manage_tables);
+
+  // Read-only lock when viewing a table opened by another waiter (view basket & print bill only; no edit/add/transfer)
+  const isReadOnlyOtherWaiterTable = useMemo(() => {
+    const tableWaiter = (activeTableContext?.waiterName || '').trim().toLowerCase();
+    if (!tableWaiter || ['cashier', 'staff', 'unassigned', 'waiter'].includes(tableWaiter)) return false;
+    if (isManager || isAdmin) return false;
+    if (hasPosPermission(effectivePosStaff, 'edit_other_tables')) return false;
+    const staffName = (effectivePosStaff?.name || (effectivePosStaff as any)?.display_name || '').trim().toLowerCase();
+    if (!staffName) return false;
+    return tableWaiter !== staffName;
+  }, [activeTableContext?.waiterName, isManager, isAdmin, effectivePosStaff]);
 
   // Multi-Concept Workspace State (Phase 2)
   const [workspaceState, setWorkspaceState] = useState<TerminalWorkspaceState>(() => {
@@ -2714,6 +2737,11 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       return;
     }
 
+    if (isReadOnlyOtherWaiterTable) {
+      alert(`🔒 Read-only: Table ${activeTableContext?.tableCode} belongs to ${activeTableContext?.waiterName}. You can view the basket and print the bill, but cannot add or edit items.`);
+      return;
+    }
+
     const tableAssignedWaiter = activeTableContext?.waiterName;
     const currentStaffName = staffUser?.name;
     const isOtherWaitersTable = Boolean(tableAssignedWaiter && currentStaffName && tableAssignedWaiter.toLowerCase() !== currentStaffName.toLowerCase());
@@ -3183,6 +3211,11 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     const staffUser = activeCashier || user;
     if (itemIndex === null && !hasPosPermission(staffUser, 'add_items') && !hasPosPermission(staffUser, 'create_order')) {
       alert(`⚠️ Your assigned role (${staffUser?.role || 'Staff'}) does not have permission to add items.`);
+      return;
+    }
+
+    if (isReadOnlyOtherWaiterTable) {
+      alert(`🔒 Read-only: Table ${activeTableContext?.tableCode} belongs to ${activeTableContext?.waiterName}. You can view the basket and print the bill, but cannot edit items.`);
       return;
     }
 
@@ -4173,6 +4206,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
   const handleTableKeypadSelect = async (tableCode: string) => {
     if (activeTableContext && isCurrentTableOccupied) {
+      if (isReadOnlyOtherWaiterTable) {
+        alert(`🔒 Table ${activeTableContext.tableCode} belongs to ${activeTableContext.waiterName}. You cannot transfer another waiter's table.`);
+        return;
+      }
       alert("⚠️ Table is already occupied. You cannot change the table number unless you click Transfer Table.");
       setTransferTargetTableInput("");
       setIsTransferModalOpen(true);
@@ -4506,6 +4543,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
   const handleHoldOrder = async (scheduleOverrides?: { scheduledDate?: string; scheduledTime?: string; scheduledNote?: string }) => {
     if (isSubmitting) return;
+    if (isReadOnlyOtherWaiterTable) {
+      alert(`🔒 Read-only: Table ${activeTableContext?.tableCode} belongs to ${activeTableContext?.waiterName}. You cannot modify or send orders for another waiter's table.`);
+      return;
+    }
     if (isOverdueShift) {
       setIsOverdueModalOpen(true);
       return;
@@ -6050,12 +6091,16 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                     const ord = await fetchOrderWithItems(orderId, tableCode, currentRestaurantId);
                     if (ord && request === tableEditorRequest.current) {
                       loadOrderToTicket(ord, "POS");
-                      if (ord.id) {
-                        setEditingOrderId(ord.id);
+                      const ordWaiter = (ord.waiter_name || ord.waiter_reference || '').trim();
+                      if (ord.id || ordWaiter) {
+                        if (ord.id) setEditingOrderId(ord.id);
                         setActiveTableContext(prev => prev ? {
                           ...prev,
-                          orderId: ord.id,
-                          isExistingOccupied: true
+                          orderId: ord.id || prev.orderId,
+                          isExistingOccupied: Boolean(ord.id || prev.isExistingOccupied),
+                          waiterName: (ordWaiter && !['cashier', 'staff', 'unassigned', 'waiter'].includes(ordWaiter.toLowerCase()))
+                            ? ordWaiter
+                            : prev.waiterName
                         } : null);
                       }
                     } else if (!ord && activeTableContext?.tableCode !== tableCode) {
@@ -6527,11 +6572,24 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                     🧾 Bill
                   </span>
                 )}
+                {isReadOnlyOtherWaiterTable && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[11px] font-black border border-amber-300">
+                    🔒 Read-Only ({activeTableContext.waiterName})
+                  </span>
+                )}
                 <button
                   type="button"
-                  onClick={() => setIsTransferModalOpen(true)}
-                  className="px-1.5 py-0.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-bold border border-sky-300 flex items-center gap-0.5 transition active:scale-95 cursor-pointer shrink-0"
-                  title="Transfer Table or Move Selected Items"
+                  disabled={isReadOnlyOtherWaiterTable}
+                  onClick={() => {
+                    if (isReadOnlyOtherWaiterTable) return;
+                    setIsTransferModalOpen(true);
+                  }}
+                  className={`px-1.5 py-0.5 rounded-lg text-xs font-bold border flex items-center gap-0.5 transition shrink-0 ${
+                    isReadOnlyOtherWaiterTable
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 opacity-50 cursor-not-allowed'
+                      : 'bg-sky-50 hover:bg-sky-100 text-sky-900 border-sky-300 active:scale-95 cursor-pointer'
+                  }`}
+                  title={isReadOnlyOtherWaiterTable ? `Only ${activeTableContext.waiterName} or a manager can transfer this table` : 'Transfer Table or Move Selected Items'}
                 >
                   <span>🔄</span>
                   <span>Transfer</span>
@@ -9299,7 +9357,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       )}
 
       {/* TABLE & ITEMS TRANSFER MODAL */}
-      {isTransferModalOpen && activeTableContext && (
+      {isTransferModalOpen && activeTableContext && !isReadOnlyOtherWaiterTable && (
         <TableTransferModal
           isOpen={isTransferModalOpen}
           onClose={() => setIsTransferModalOpen(false)}
