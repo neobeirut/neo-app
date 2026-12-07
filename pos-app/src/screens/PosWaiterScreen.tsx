@@ -142,6 +142,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
   // Staff Meal special process state (mandatory employee selection + Credit only)
   const [selectedStaffMealEmployee, setSelectedStaffMealEmployee] = useState<StaffMealEmployee | null>(null);
   const [isStaffMealModalOpen, setIsStaffMealModalOpen] = useState<boolean>(false);
+  const [pendingStaffMealProduct, setPendingStaffMealProduct] = useState<any>(null);
 
   // Tablet Lock Screen state (Fast Handover between servers)
   const [isLocked, setIsLocked] = useState<boolean>(() => {
@@ -775,6 +776,13 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
       return;
     }
 
+    // Staff Meal gate: employee MUST be selected before adding any Staff item to the basket
+    if (isStaffMealProduct(product, categories, activePosScreen?.name) && !selectedStaffMealEmployee) {
+      setPendingStaffMealProduct(product);
+      setIsStaffMealModalOpen(true);
+      return;
+    }
+
     triggerAddItemOrModifier(product);
   };
 
@@ -792,7 +800,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
   };
 
   const doAddItem = (product: PosProduct | { id: any; name: string; unit_price_usd: number }) => {
-    const isStaffMeal = isStaffMealProduct(product, categories);
+    const isStaffMeal = isStaffMealProduct(product, categories, activePosScreen?.name);
     // If user clicks on product menu again, it increments qty!
     const existingIndex = ticketItems.findIndex(
       it => !it.isOrdered && !it.isHoldSeparator && String(it.product_id) === String(product.id) && !it.note
@@ -1546,7 +1554,7 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
       }
     } else {
       // Adding new customized item
-      const isStaffMeal = isStaffMealProduct(modifyingProduct, categories);
+      const isStaffMeal = isStaffMealProduct(modifyingProduct, categories, activePosScreen?.name);
       const newLineId = 'line-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7);
       const newItem: TicketItem = {
         line_item_id: newLineId,
@@ -2630,10 +2638,18 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
       {/* STAFF MEAL EMPLOYEE SELECTION MODAL (MANDATORY CUSTOMER FOR STAFF MEAL) */}
       <StaffMealEmployeeModal
         isOpen={isStaffMealModalOpen}
-        onClose={() => setIsStaffMealModalOpen(false)}
+        onClose={() => {
+          setIsStaffMealModalOpen(false);
+          setPendingStaffMealProduct(null);
+        }}
         onSelectEmployee={(emp) => {
           setSelectedStaffMealEmployee(emp);
           showNotification(`👤 Staff Meal assigned to ${emp.name} (Credit Only)`, 'info');
+          if (pendingStaffMealProduct) {
+            const prodToAdd = pendingStaffMealProduct;
+            setPendingStaffMealProduct(null);
+            triggerAddItemOrModifier(prodToAdd);
+          }
         }}
         selectedEmployee={selectedStaffMealEmployee}
         restaurantId={restaurantId}

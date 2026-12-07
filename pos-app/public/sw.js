@@ -1,5 +1,5 @@
-// FLOW POS Service Worker v8.5.0
-const CACHE_NAME = 'flow-pos-v8.5';
+// FLOW POS Service Worker v8.6.0
+const CACHE_NAME = 'flow-pos-v8.6';
 const CORE_ASSETS = [
   '/',
   '/index.html',

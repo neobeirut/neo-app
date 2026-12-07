@@ -12,8 +12,8 @@ export interface StaffMealEmployee {
 }
 
 /**
- * Normalizes a category name and checks if it represents the Staff Meal category.
- * Matches variants such as "Staff Meal", "Staff Meals", "staff-meal", "staff_meal".
+ * Normalizes a category or screen name and checks if it represents the Staff / Staff Meal category.
+ * Matches "Staff", "Staff Meal", "Staff Meals", "Staff Drinks", "staff-meal", "staff_meal", etc.
  */
 export function isStaffMealCategoryName(name?: string | null): boolean {
   if (!name) return false;
@@ -23,22 +23,24 @@ export function isStaffMealCategoryName(name?: string | null): boolean {
     .replace(/[-_]+/g, ' ')
     .replace(/\s+/g, ' ');
   return (
-    normalized === 'staff meal' ||
-    normalized === 'staff meals' ||
+    normalized === 'staff' ||
+    normalized.startsWith('staff ') ||
     normalized.includes('staff meal')
   );
 }
 
 /**
- * Checks whether a catalog product belongs to the Staff Meal category.
+ * Checks whether a catalog product belongs to the Staff / Staff Meal category.
  */
 export function isStaffMealProduct(
   product: any,
-  categories?: Array<{ id?: any; name?: string }>
+  categories?: Array<{ id?: any; name?: string }>,
+  activeScreenName?: string | null
 ): boolean {
   if (!product) return false;
   if (product.is_staff_meal === true) return true;
-  if (isStaffMealCategoryName(product.category_name)) return true;
+  if (isStaffMealCategoryName(product.category_name || product.category)) return true;
+  if (activeScreenName && isStaffMealCategoryName(activeScreenName)) return true;
 
   if (product.category_id !== undefined && product.category_id !== null && Array.isArray(categories)) {
     const matchedCat = categories.find(c => String(c.id) === String(product.category_id));

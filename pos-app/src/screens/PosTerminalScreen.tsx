@@ -1275,6 +1275,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
   // Staff Meal special process state (mandatory employee selection + Credit only)
   const [selectedStaffMealEmployee, setSelectedStaffMealEmployee] = useState<StaffMealEmployee | null>(null);
   const [isStaffMealModalOpen, setIsStaffMealModalOpen] = useState<boolean>(false);
+  const [pendingStaffMealProduct, setPendingStaffMealProduct] = useState<any>(null);
 
   const hasStaffMealItem = useMemo(
     () => hasStaffMealItems(ticketItems, products, categories),
@@ -2735,7 +2736,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     );
   });
 
-  const handleQuickAddProduct = (product) => {
+  const handleQuickAddProduct = (product, bypassStaffMealGate = false) => {
     const isProductUnavail = !product || product.is_active === false ||
       ['deleted', 'archived', 'unavailable', 'unavailable today', 'out_of_stock'].includes(String(product.status || '').toLowerCase()) ||
       isProduct86d(product.id);
@@ -2775,11 +2776,16 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       alert(`⚠️ "${product.name}" is currently 86'd (unavailable) by the kitchen.`);
       return;
     }
-    if (product.customizations && product.customizations.length > 0) {
-      handleOpenCustomization(product);
+    const isStaffMeal = isStaffMealProduct(product, categories, activePosScreen?.name);
+    if (isStaffMeal && !selectedStaffMealEmployee && !bypassStaffMealGate) {
+      setPendingStaffMealProduct(product);
+      setIsStaffMealModalOpen(true);
       return;
     }
-    const isStaffMeal = isStaffMealProduct(product, categories);
+    if (product.customizations && product.customizations.length > 0) {
+      handleOpenCustomization(product, null, bypassStaffMealGate);
+      return;
+    }
     const existingIndex = ticketItems.findIndex(
       (item) => !item.isOrdered && item.product_id === product.id && (!item.selectedCustomizations || item.selectedCustomizations.length === 0) && !item.note
     );
@@ -3236,10 +3242,16 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     return result;
   };
 
-  const handleOpenCustomization = (product, itemIndex = null) => {
+  const handleOpenCustomization = (product, itemIndex = null, bypassStaffMealGate = false) => {
     const staffUser = activeCashier || user;
     if (itemIndex === null && !hasPosPermission(staffUser, 'add_items') && !hasPosPermission(staffUser, 'create_order')) {
       alert(`⚠️ Your assigned role (${staffUser?.role || 'Staff'}) does not have permission to add items.`);
+      return;
+    }
+
+    if (itemIndex === null && isStaffMealProduct(product, categories, activePosScreen?.name) && !selectedStaffMealEmployee && !bypassStaffMealGate) {
+      setPendingStaffMealProduct(product);
+      setIsStaffMealModalOpen(true);
       return;
     }
 
@@ -3469,7 +3481,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       isBundle: isBundle,
       category_id: currentProduct.category_id,
       category_name: currentProduct.category_name || currentProduct.category || '',
-      is_staff_meal: isStaffMealProduct(currentProduct, categories),
+      is_staff_meal: isStaffMealProduct(currentProduct, categories, activePosScreen?.name),
       isOrdered: existing ? Boolean(existing.isOrdered) : false,
       item_added_by: existing?.item_added_by || activeCashier?.name || user?.name || "Cashier",
       item_added_by_id: existing?.item_added_by_id || activeCashier?.id || user?.id || null
@@ -8586,12 +8598,20 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       {/* STAFF MEAL EMPLOYEE SELECTION MODAL (MANDATORY CUSTOMER FOR STAFF MEAL) */}
       <StaffMealEmployeeModal
         isOpen={isStaffMealModalOpen}
-        onClose={() => setIsStaffMealModalOpen(false)}
+        onClose={() => {
+          setIsStaffMealModalOpen(false);
+          setPendingStaffMealProduct(null);
+        }}
         onSelectEmployee={(emp) => {
           setSelectedStaffMealEmployee(emp);
           setCustomerName(emp.name);
           if (emp.phone) setCustomerPhone(emp.phone);
           setValidationError("");
+          if (pendingStaffMealProduct) {
+            const prodToAdd = pendingStaffMealProduct;
+            setPendingStaffMealProduct(null);
+            handleQuickAddProduct(prodToAdd, true);
+          }
         }}
         selectedEmployee={selectedStaffMealEmployee}
         restaurantId={currentRestaurantId}
