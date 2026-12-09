@@ -43,6 +43,10 @@ export interface FlowPosOrder {
   rawStatus: string;
   customerName: string;
   customerPhone: string;
+  billingType?: 'personal' | 'company';
+  companyName?: string | null;
+  companyMof?: string | null;
+  companyAddress?: string | null;
   deliveryAddress: string;
   orderType: 'pickup' | 'delivery' | 'dine_in';
   tableLabel?: string | null;
@@ -138,24 +142,125 @@ export function computeSlaStatus(
   return 'normal';
 }
 
+export function formatScheduledDateTimeDisplay(
+  scheduledFor?: string | null,
+  scheduledDate?: string | null,
+  scheduledTime?: string | null,
+  fallbackDisplay?: string | null
+): string | null {
+  const rawFor = String(scheduledFor || '').trim();
+  const rawDate = String(scheduledDate || '').trim();
+  const rawTime = String(scheduledTime || '').trim();
+  const rawFallback = String(fallbackDisplay || '').trim();
+
+  // Handle ISO timestamp with timezone offset/Z (e.g. 2026-12-10T14:30:00Z)
+  if (rawFor && /T\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$/i.test(rawFor)) {
+    const dt = new Date(rawFor);
+    if (!isNaN(dt.getTime())) {
+      const now = new Date();
+      const isToday =
+        dt.getFullYear() === now.getFullYear() &&
+        dt.getMonth() === now.getMonth() &&
+        dt.getDate() === now.getDate();
+      const dateLabel = isToday
+        ? `Today, ${dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
+        : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      const isDateOnlyFallback = /^\d{4}-\d{2}-\d{2}$/.test(rawFallback);
+      const isMidnight = dt.getHours() === 0 && dt.getMinutes() === 0;
+      if (isDateOnlyFallback && isMidnight && !rawTime) {
+        return dateLabel;
+      }
+      const timeLabel = dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      return `${dateLabel} • ${timeLabel}`;
+    }
+  }
+
+  let datePart = '';
+  let timePart = rawTime;
+
+  const source = rawFor || rawDate;
+  if (source) {
+    const dateMatch = source.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (dateMatch) {
+      datePart = dateMatch[1];
+      if (!timePart) {
+        const rest = source.slice(dateMatch[1].length).replace(/^[\sT]+/, '').trim();
+        if (rest) timePart = rest;
+      }
+    }
+  }
+
+  if (datePart) {
+    const [y, m, d] = datePart.split('-').map(Number);
+    const localDate = new Date(y, m - 1, d);
+    const now = new Date();
+    const isToday =
+      localDate.getFullYear() === now.getFullYear() &&
+      localDate.getMonth() === now.getMonth() &&
+      localDate.getDate() === now.getDate();
+    const dateLabel = isToday
+      ? `Today, ${localDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
+      : localDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+    const isDateOnlyFallback = /^\d{4}-\d{2}-\d{2}$/.test(rawFallback);
+    const cleanTime = timePart.replace(/\.\d+$/, '').trim();
+    const hmMatch = cleanTime.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (hmMatch) {
+      const hh = Number(hmMatch[1]);
+      const mm = Number(hmMatch[2]);
+      if (isDateOnlyFallback && hh === 0 && mm === 0 && !rawTime) {
+        return dateLabel;
+      }
+      const tDate = new Date(y, m - 1, d, hh, mm, 0, 0);
+      const timeLabel = tDate.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      return `${dateLabel} • ${timeLabel}`;
+    }
+    if (cleanTime && !/^00:00(:00)?$/.test(cleanTime)) {
+      return `${dateLabel} • ${cleanTime}`;
+    }
+    return dateLabel;
+  }
+
+  return rawFallback || rawFor || rawTime || null;
+}
+
 export function adaptOvrloadOrder(raw: any, slaConfig: SlaConfig = DEFAULT_SLA_CONFIG): FlowPosOrder {
   const createdDate = raw.created_at ? new Date(raw.created_at) : new Date();
   const elapsed = calculateElapsedMinutes(createdDate);
   const baseStatusGroup = normalizeStatus(raw.status);
   const channel = normalizeChannel(raw.order_source);
 
+  const rawSchedDate = raw.scheduled_date ? String(raw.scheduled_date).trim() : '';
+  const rawSchedTime = raw.scheduled_time ? String(raw.scheduled_time).trim() : '';
+  const combinedFromDateAndTime = rawSchedDate
+    ? `${rawSchedDate.slice(0, 10)}${rawSchedTime ? ` ${rawSchedTime}` : ''}`
+    : null;
+
   const isScheduled = Boolean(
     raw.is_scheduled ||
     raw.scheduled_for ||
+    rawSchedDate ||
     (raw.special_instructions && String(raw.special_instructions).includes('SCHEDULED'))
   );
-  const scheduledFor = raw.scheduled_for || null;
-  const scheduledTimeDisplay = raw.scheduled_time_display || null;
+  const scheduledFor = raw.scheduled_for || combinedFromDateAndTime || null;
+  const scheduledTimeDisplay =
+    formatScheduledDateTimeDisplay(
+      scheduledFor,
+      raw.scheduled_date,
+      raw.scheduled_time,
+      raw.scheduled_time_display
+    ) || raw.scheduled_time_display || null;
   const scheduledNotes = raw.scheduled_notes || raw.scheduled_note || null;
 
   let isFutureSched = false;
   if (isScheduled && scheduledFor) {
-    const sDate = new Date(String(scheduledFor).replace(' ', 'T'));
+    const rawSched = String(scheduledFor).trim();
+    const sDate = /^\d{4}-\d{2}-\d{2}$/.test(rawSched)
+      ? (() => {
+          const [y, m, d] = rawSched.split('-').map(Number);
+          return new Date(y, m - 1, d, 23, 59, 59, 999);
+        })()
+      : new Date(rawSched.replace(' ', 'T'));
     if (!isNaN(sDate.getTime())) {
       const now = new Date();
       const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
@@ -163,7 +268,12 @@ export function adaptOvrloadOrder(raw: any, slaConfig: SlaConfig = DEFAULT_SLA_C
     }
   }
 
-  const statusGroup: StatusGroup = (isScheduled && baseStatusGroup !== 'COMPLETED' && baseStatusGroup !== 'CANCELLED')
+  const statusGroup: StatusGroup = (
+    isScheduled &&
+    baseStatusGroup !== 'COMPLETED' &&
+    baseStatusGroup !== 'CANCELLED' &&
+    baseStatusGroup !== 'READY'
+  )
     ? 'PREORDERED'
     : baseStatusGroup;
 
@@ -308,6 +418,10 @@ export function adaptOvrloadOrder(raw: any, slaConfig: SlaConfig = DEFAULT_SLA_C
     rawStatus: raw.status || 'pending',
     customerName: raw.customer_name || (isTableOrder && rawTableLabel ? `Table ${rawTableLabel}` : 'Walk-in'),
     customerPhone: raw.customer_phone || '',
+    billingType: raw.billing_type === 'company' ? 'company' : 'personal',
+    companyName: raw.company_name || null,
+    companyMof: raw.company_mof || null,
+    companyAddress: raw.company_address || null,
     deliveryAddress: raw.delivery_address || '',
     orderType,
     tableLabel: rawTableLabel,

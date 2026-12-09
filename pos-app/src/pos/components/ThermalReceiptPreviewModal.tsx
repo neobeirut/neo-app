@@ -65,12 +65,15 @@ export interface ThermalReceiptData {
   logo_url?: string;
   exchange_rate?: number;
   rate?: number;
+  subtotal?: number;
   subtotal_amount?: number;
   discount_amount?: number;
   discount_label?: string;
   delivery_fee?: number;
+  deliveryFee?: number;
   vat_amount?: number;
   vat_rate?: number;
+  total?: number;
   total_amount?: number;
   payment_method?: string;
   tendered_amount?: number;
@@ -81,6 +84,10 @@ export interface ThermalReceiptData {
   customer_name?: string;
   customer_phone?: string;
   delivery_address?: string;
+  billing_type?: 'personal' | 'company';
+  company_name?: string;
+  company_mof?: string;
+  company_address?: string;
   items: ThermalReceiptItem[];
 }
 
@@ -217,6 +224,21 @@ export function formatEscPosText(data: ThermalReceiptData): string {
     if (data.fireRound) {
       lines.push(`Course Fire: #${data.fireRound}`);
     }
+    const rawOrderNote = String(
+      (data as any).order_note ||
+      (data as any).special_instructions ||
+      (data as any).notes ||
+      (data as any).note ||
+      (data as any).comment ||
+      ''
+    )
+      .replace(/\[BILL_PRINTED\]/gi, '')
+      .replace(/\[PAID_IN_ADVANCE\]/gi, '')
+      .trim();
+    if (rawOrderNote) {
+      lines.push(divider('*'));
+      lines.push(`ORDER NOTE: ${rawOrderNote}`);
+    }
     lines.push(divider('-'));
 
     // Kitchen Column Header: NO PRICE COLUMN
@@ -329,6 +351,19 @@ export function formatEscPosText(data: ThermalReceiptData): string {
     lines.push(cols(`Table   : ${data.table_code}`, guests));
   }
 
+  const isCompanyReceipt = data.billing_type === 'company' && Boolean(String(data.company_name || '').trim());
+  if (isCompanyReceipt) {
+    lines.push(`Company : ${String(data.company_name).trim()}`);
+    if (data.company_mof && String(data.company_mof).trim()) {
+      lines.push(`Client MOF: ${String(data.company_mof).trim()}`);
+    }
+    if (data.company_address && String(data.company_address).trim()) {
+      lines.push(`Address : ${String(data.company_address).trim()}`);
+    }
+  } else if (!data.table_code && data.customer_name && !['direct order', 'pickup customer', 'walk-in', 'walkin', 'n/a'].includes(String(data.customer_name).trim().toLowerCase())) {
+    lines.push(`Client  : ${String(data.customer_name).trim()}`);
+  }
+
   const server = data.served_by || data.waiter_name || data.server_name || data.cashier_name || 'Staff';
   lines.push(`Served by: ${server}`);
   lines.push(cols(`Channel : ${data.order_source || 'POS'}`, `Type: ${data.order_type || 'DINE-IN'}`));
@@ -385,12 +420,16 @@ export function formatEscPosText(data: ThermalReceiptData): string {
   }
 
   lines.push(divider('-'));
-  const sub = Number(data.subtotal_amount ?? calcSubtotal) || 0;
+  const sub = Number(data.subtotal_amount ?? data.subtotal ?? calcSubtotal) || 0;
   const disc = Number(data.discount_amount || 0);
-  const total = Number(data.total_amount ?? (sub - disc)) || 0;
+  const delFee = Number(data.delivery_fee ?? data.deliveryFee ?? 0) || 0;
+  const vatAmt = Number(data.vat_amount || 0);
+  const total = Number(data.total_amount ?? data.total ?? (sub - disc + delFee + vatAmt)) || 0;
 
   lines.push(cols('', `Subtotal :  ${fmtMoney(sub)}`));
   if (disc > 0) lines.push(cols('', `Discount : -${fmtMoney(disc)}`));
+  if (delFee > 0) lines.push(cols('', `Delivery :  ${fmtMoney(delFee)}`));
+  if (vatAmt > 0) lines.push(cols('', `VAT      :  ${fmtMoney(vatAmt)}`));
   lines.push(divider('-'));
 
   lines.push(cols('TOTAL USD:', fmtMoney(total)));
@@ -563,9 +602,11 @@ export const ThermalReceiptPreviewModal: React.FC<Props> = ({ isOpen, onClose, d
   });
 
   const totalItemsCount = items.reduce((sum, it) => sum + it.qty, 0);
-  const subtotal = Number(activeTicketData?.subtotal_amount !== undefined ? activeTicketData.subtotal_amount : calcSubtotal) || 0;
+  const subtotal = Number(activeTicketData?.subtotal_amount ?? activeTicketData?.subtotal ?? calcSubtotal) || 0;
   const discount = Number(activeTicketData?.discount_amount || 0);
-  const totalUsd = Number(activeTicketData?.total_amount !== undefined ? activeTicketData.total_amount : (subtotal - discount)) || 0;
+  const deliveryFee = Number(activeTicketData?.delivery_fee ?? activeTicketData?.deliveryFee ?? 0) || 0;
+  const vatAmount = Number(activeTicketData?.vat_amount || 0);
+  const totalUsd = Number(activeTicketData?.total_amount ?? activeTicketData?.total ?? (subtotal - discount + deliveryFee + vatAmount)) || 0;
   const totalLbp = Math.round(totalUsd * exchangeRate);
 
   const formattedDate = () => {
@@ -987,6 +1028,24 @@ export const ThermalReceiptPreviewModal: React.FC<Props> = ({ isOpen, onClose, d
                         <span>Channel : {activeTicketData.order_source || 'POS'}</span>
                         <span>Type: {activeTicketData.order_type || activeTicketData.service_type || 'DINE-IN'}</span>
                       </div>
+                      {(() => {
+                        const ordNote = String(
+                          (activeTicketData as any).order_note ||
+                          (activeTicketData as any).special_instructions ||
+                          (activeTicketData as any).scheduled_notes ||
+                          (activeTicketData as any).scheduled_note ||
+                          ''
+                        )
+                          .replace(/\[BILL_PRINTED\]/gi, '')
+                          .replace(/\[PAID_IN_ADVANCE\]/gi, '')
+                          .trim();
+                        if (!ordNote) return null;
+                        return (
+                          <div className="mt-1.5 p-1.5 rounded bg-amber-50 border border-amber-300 text-amber-950 font-black text-[11px]">
+                            ORDER NOTE: {ordNote}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div className="border-b border-dashed border-slate-400 my-2" />
@@ -1131,20 +1190,40 @@ export const ThermalReceiptPreviewModal: React.FC<Props> = ({ isOpen, onClose, d
                           <span>Guests: {guestCount}</span>
                         </div>
                       )}
-                      {!tableCode && clientName && (
-                        <div className="font-bold text-slate-950">
-                          Client: {clientName}
+                      {activeTicketData.billing_type === 'company' && activeTicketData.company_name ? (
+                        <div className="pt-0.5 space-y-0.5">
+                          <div className="font-black text-slate-950">
+                            Company: {activeTicketData.company_name}
+                          </div>
+                          {activeTicketData.company_mof && (
+                            <div className="text-slate-800">
+                              Client MOF: {activeTicketData.company_mof}
+                            </div>
+                          )}
+                          {activeTicketData.company_address && (
+                            <div className="text-slate-700">
+                              Address: {activeTicketData.company_address}
+                            </div>
+                          )}
                         </div>
-                      )}
-                      {!tableCode && (activeTicketData as any).customer_phone && (
-                        <div className="text-slate-700">
-                          Phone: {(activeTicketData as any).customer_phone}
-                        </div>
-                      )}
-                      {!tableCode && (activeTicketData as any).delivery_address && (
-                        <div className="text-slate-700">
-                          Address: {(activeTicketData as any).delivery_address}
-                        </div>
+                      ) : (
+                        <>
+                          {!tableCode && clientName && (
+                            <div className="font-bold text-slate-950">
+                              Client: {clientName}
+                            </div>
+                          )}
+                          {!tableCode && (activeTicketData as any).customer_phone && (
+                            <div className="text-slate-700">
+                              Phone: {(activeTicketData as any).customer_phone}
+                            </div>
+                          )}
+                          {!tableCode && (activeTicketData as any).delivery_address && (
+                            <div className="text-slate-700">
+                              Address: {(activeTicketData as any).delivery_address}
+                            </div>
+                          )}
+                        </>
                       )}
                       <div className="font-bold text-slate-950">
                         Served by: {serverName}
@@ -1222,6 +1301,18 @@ export const ThermalReceiptPreviewModal: React.FC<Props> = ({ isOpen, onClose, d
                         <div className="flex justify-between text-rose-700 font-medium">
                           <span>Discount:</span>
                           <span className="tabular-nums">-${discount.toFixed(2)}</span>
+                        </div>
+                      )}
+                      {deliveryFee > 0 && (
+                        <div className="flex justify-between font-medium">
+                          <span>Delivery Fee:</span>
+                          <span className="tabular-nums">${deliveryFee.toFixed(2)}</span>
+                        </div>
+                      )}
+                      {vatAmount > 0 && (
+                        <div className="flex justify-between">
+                          <span>VAT:</span>
+                          <span className="tabular-nums">${vatAmount.toFixed(2)}</span>
                         </div>
                       )}
                     </div>

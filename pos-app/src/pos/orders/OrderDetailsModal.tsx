@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { FlowPosOrder } from './orderAdapter';
+import { DigitalReceiptPreviewModal, type DigitalReceiptOrderData } from '../components/DigitalReceiptPreviewModal';
 
 export interface OrderDetailsModalProps {
   order: FlowPosOrder | null;
@@ -48,6 +49,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [isDispatchSelectorOpen, setIsDispatchSelectorOpen] = useState(false);
   const [dispatchSuccessMsg, setDispatchSuccessMsg] = useState<string | null>(null);
+  const [digitalReceiptOpen, setDigitalReceiptOpen] = useState(false);
 
   if (!isOpen || !order) return null;
 
@@ -346,14 +348,14 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                     </span>
                   </div>
                   <div className="text-sm text-amber-950 font-black mt-0.5">
-                    Target Ready Time:{' '}
+                    {order.orderType === 'delivery' ? 'Delivery Date & Time:' : 'Target Ready Date & Time:'}{' '}
                     <span className="underline decoration-amber-500 decoration-2">
                       {order.scheduledTimeDisplay ||
                         order.scheduledFor ||
-                        (order.rawOrder?.scheduled_date ? `${order.rawOrder.scheduled_date} ${order.rawOrder.scheduled_time || ''}` : null) ||
+                        (order.rawOrder?.scheduled_date ? `${order.rawOrder.scheduled_date} ${order.rawOrder.scheduled_time || ''}`.trim() : null) ||
                         order.rawOrder?.scheduled_time_display ||
                         order.rawOrder?.scheduled_for ||
-                        'Scheduled'}
+                        'Date/time not set'}
                     </span>
                   </div>
                   {(order.scheduledNotes || order.rawOrder?.scheduled_notes || order.rawOrder?.scheduled_note) && (
@@ -406,6 +408,20 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <span className="text-slate-500">Name:</span>{' '}
                 <strong className="text-slate-900 font-bold">{order.customerName}</strong>
               </div>
+              {order.billingType === 'company' && order.companyName && (
+                <div className="col-span-2 p-2 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700">
+                    🏢 Corporate Receipt
+                  </div>
+                  <div className="font-bold text-xs mt-0.5">
+                    {order.companyName}
+                    {order.companyMof && <span className="font-mono text-indigo-700 ml-2">MOF: {order.companyMof}</span>}
+                  </div>
+                  {order.companyAddress && (
+                    <div className="text-[11px] text-indigo-800 mt-0.5">{order.companyAddress}</div>
+                  )}
+                </div>
+              )}
               <div>
                 <span className="text-slate-500">Phone:</span>{' '}
                 {order.customerPhone ? (
@@ -422,6 +438,19 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   <span className="text-gray-500">—</span>
                 )}
               </div>
+              {(order.isScheduled || order.statusGroup === 'PREORDERED') && (
+                <div className="col-span-2 pt-1 border-t border-slate-200/60">
+                  <span className="text-slate-500">
+                    {order.orderType === 'delivery' ? 'Delivery Date & Time:' : 'Scheduled Ready Time:'}
+                  </span>{' '}
+                  <strong className="text-amber-900 font-extrabold">
+                    {order.scheduledTimeDisplay ||
+                      order.scheduledFor ||
+                      (order.rawOrder?.scheduled_date ? `${order.rawOrder.scheduled_date} ${order.rawOrder.scheduled_time || ''}`.trim() : null) ||
+                      'Date/time not set'}
+                  </strong>
+                </div>
+              )}
               {order.deliveryAddress && (
                 <div className="col-span-2 pt-1 border-t border-slate-200/60">
                   <span className="text-slate-500">Delivery Address:</span>{' '}
@@ -681,7 +710,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             ) : (
               <>
             {/* Status Promotion Buttons */}
-            {order.statusGroup === 'NEW' && onStatusUpdate && (
+            {(order.statusGroup === 'NEW' || order.statusGroup === 'PREORDERED') && onStatusUpdate && (
               <button
                 type="button"
                 disabled={isUpdating}
@@ -839,6 +868,39 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
           </div>
         </div>
       </div>
+      <DigitalReceiptPreviewModal
+        isOpen={digitalReceiptOpen}
+        onClose={() => setDigitalReceiptOpen(false)}
+        order={
+          {
+            orderId: order.id,
+            invoiceNumber: order.rawOrder?.invoice_number || String(order.id),
+            restaurantName: 'NÉO BEIRUT',
+            branchName: order.branchName || undefined,
+            createdAt: order.createdAt || order.rawOrder?.created_at,
+            status: order.rawStatus,
+            isPaid:
+              order.statusGroup === 'COMPLETED' ||
+              ['completed', 'paid', 'closed', 'delivered'].includes(String(order.rawStatus || '').toLowerCase()),
+            paymentMethod: order.paymentMethod || order.rawOrder?.payment_method,
+            customerName: order.customerName,
+            billingType: order.billingType,
+            companyName: order.companyName || undefined,
+            companyMof: order.companyMof || undefined,
+            companyAddress: order.companyAddress || undefined,
+            subtotal: Number(order.rawOrder?.subtotal_amount ?? order.total ?? 0),
+            discountAmount: Number(order.rawOrder?.discount_amount ?? 0),
+            deliveryFee: Number(order.rawOrder?.delivery_fee ?? 0),
+            totalAmount: Number(order.total ?? order.rawOrder?.total_amount ?? 0),
+            items: (order.items || []).map((it: any) => ({
+              name: it.product_name || it.name || 'Item',
+              quantity: Number(it.quantity ?? it.qty ?? 1),
+              unitPrice: Number(it.unit_price ?? it.price ?? 0),
+              totalPrice: Number(it.total_price ?? (Number(it.unit_price ?? it.price ?? 0) * Number(it.quantity ?? it.qty ?? 1))),
+            })),
+          } as DigitalReceiptOrderData
+        }
+      />
     </div>
   );
 };

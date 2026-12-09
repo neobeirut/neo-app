@@ -23,6 +23,11 @@ export interface CreateOrderPayload {
   change_currency?: "USD" | "LBP";
   customerName?: string;
   customerPhone?: string;
+  customer_id?: string | null;
+  billing_type?: 'personal' | 'company';
+  company_name?: string;
+  company_mof?: string;
+  company_address?: string;
   deliveryAddress?: string;
   status?: string;
   subtotal?: number;
@@ -324,6 +329,13 @@ export async function createDirectOrder(payload: CreateOrderPayload) {
       payment_method: payload.paymentMethod || 'Cash USD',
       customer_name: payload.customerName || (payload.orderType === 'pickup' ? 'Pickup Customer' : 'Direct Order'),
       customer_phone: payload.customerPhone || null,
+      ...(payload.customer_id ? { customer_id: payload.customer_id } : {}),
+      ...(payload.billing_type === 'company' && payload.company_name ? {
+        billing_type: 'company',
+        company_name: payload.company_name,
+        company_mof: payload.company_mof || null,
+        company_address: payload.company_address || null,
+      } : {}),
       delivery_address: payload.deliveryAddress || null,
       special_instructions: payload.scheduled_note || null,
       status: payload.status || 'preparing',
@@ -366,6 +378,29 @@ export async function createDirectOrder(payload: CreateOrderPayload) {
       .single();
 
     if (orderErr) {
+      const errMsgLower = String(orderErr.message || '').toLowerCase();
+      const isMissingBillingColumn =
+        errMsgLower.includes('billing_type') ||
+        errMsgLower.includes('company_name') ||
+        errMsgLower.includes('company_mof') ||
+        errMsgLower.includes('company_address');
+      if (isMissingBillingColumn) {
+        const withoutBilling = { ...orderInsertData };
+        delete withoutBilling.billing_type;
+        delete withoutBilling.company_name;
+        delete withoutBilling.company_mof;
+        delete withoutBilling.company_address;
+        const retryRes = await supabase
+          .from('pos_orders')
+          .insert([withoutBilling])
+          .select()
+          .single();
+        orderData = retryRes.data;
+        orderErr = retryRes.error;
+      }
+    }
+
+    if (orderErr) {
       const isMissingConceptColumn = String(orderErr.message || '').includes("'concept_id'") || orderErr.code === 'PGRST204';
       if (isMissingConceptColumn) {
         const isLegacyNeo = !resolvedConceptId || resolvedConceptId === '00000000-0000-0000-0000-000000000001';
@@ -380,6 +415,10 @@ export async function createDirectOrder(payload: CreateOrderPayload) {
           delete legacyPayload.net_receivable_usd;
           delete legacyPayload.invoice_series;
           delete legacyPayload.invoice_number;
+          delete legacyPayload.billing_type;
+          delete legacyPayload.company_name;
+          delete legacyPayload.company_mof;
+          delete legacyPayload.company_address;
 
           const { data: legacyRetryData, error: legacyRetryErr } = await supabase
             .from('pos_orders')
@@ -601,17 +640,44 @@ export async function updateDirectOrderStatus(orderId: number | string, patch: a
       updateData.completed_at = new Date().toISOString();
       if (!['paid','completed'].includes(existingOrder.status) && patch.terminalId) updateData.terminal_id = patch.terminalId;
     }
-    for (const key of ['status','payment_method','customer_name','special_instructions','tendered_amount','tendered_currency','change_amount','change_currency','is_scheduled','scheduled_for','scheduled_notes']) {
+    for (const key of ['status','payment_method','customer_name','customer_phone','delivery_address','order_type','special_instructions','tendered_amount','tendered_currency','change_amount','change_currency','is_scheduled','scheduled_for','scheduled_time_display','scheduled_notes']) {
       if (patch[key] !== undefined) updateData[key] = patch[key];
     }
     if (patch.payment_method === undefined && patch.paymentMethod !== undefined) updateData.payment_method = patch.paymentMethod;
     if (patch.customer_name === undefined && patch.customerName !== undefined) updateData.customer_name = patch.customerName;
     if (patch.customer_phone === undefined && patch.customerPhone !== undefined) updateData.customer_phone = patch.customerPhone;
+    if (patch.delivery_address === undefined && patch.deliveryAddress !== undefined) updateData.delivery_address = patch.deliveryAddress;
+    if (patch.order_type === undefined && patch.orderType !== undefined) updateData.order_type = patch.orderType;
+    if (patch.scheduled_notes === undefined && patch.scheduled_note !== undefined) updateData.scheduled_notes = patch.scheduled_note;
     if (patch.subtotal !== undefined || patch.subtotal_amount !== undefined) updateData.subtotal_amount = patch.subtotal_amount ?? patch.subtotal;
+    if (patch.discountAmount !== undefined || patch.discount_amount !== undefined) updateData.discount_amount = patch.discount_amount ?? patch.discountAmount;
+    if (patch.discountLabel !== undefined || patch.discount_label !== undefined) updateData.discount_label = patch.discount_label ?? patch.discountLabel;
     if (patch.total !== undefined || patch.total_amount !== undefined) updateData.total_amount = patch.total_amount ?? patch.total;
     if (Array.isArray(patch.items)) updateData.items_count = currentLines.reduce((sum, row) => sum + Number(row.quantity), 0);
     const { data, error } = await supabase.from('pos_orders').update(updateData).eq('id', orderId).eq('restaurant_id', rid).select().single();
     if (error || !data) throw new Error(error?.message || 'Order update was not confirmed.');
+
+    // Non-blocking sync to FLOW Mobile API for NÉO App orders (Expo Push + Loyalty Points)
+    const isNeoMobileOrder =
+      data.terminal_id === 'NEO-MOBILE-APP' ||
+      String(data.order_source || '').toLowerCase() === 'app';
+    if (isNeoMobileOrder && patch.status && patch.status !== existingOrder.status) {
+      fetch('/api/mobile/webhooks/order-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: data.id,
+          status: data.status,
+          previousStatus: existingOrder.status,
+          customerPhone: data.customer_phone,
+          totalAmount: Number(data.total_amount || 0),
+          orderType: data.order_type,
+          conceptId: data.concept_id,
+        }),
+      }).catch((err) => {
+        console.warn('[updateDirectOrderStatus] Mobile status sync warning:', err);
+      });
+    }
     const isNowPaid = patch.status === 'completed' || patch.status === 'paid' || String(patch.payment_status).toLowerCase() === 'paid' || patch.is_inventory_commit === true;
     let inventory: any = null;
     if (isNowPaid) {

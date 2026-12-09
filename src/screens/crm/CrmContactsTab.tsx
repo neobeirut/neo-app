@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  Search, Filter, Plus, Phone, Mail, User, Tag, 
+  Search, Filter, Plus, Phone, Mail, User, Tag, Building2,
   MessageSquare, Edit2, ShieldCheck, ShieldAlert, Download, RefreshCw, X
 } from 'lucide-react';
 import { crmService } from '../../api/crmService';
@@ -24,6 +24,9 @@ export default function CrmContactsTab({ onStartChat }: CrmContactsTabProps) {
     phone_e164: '',
     email: '',
     category: 'Regular',
+    company_name: '',
+    company_mof: '',
+    company_address: '',
     notes: '',
     whatsapp_opt_in: true,
   });
@@ -52,10 +55,16 @@ export default function CrmContactsTab({ onStartChat }: CrmContactsTabProps) {
   const handleSaveContact = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const payload: Partial<WhatsAppContact> = {
+        ...formData,
+        company_name: formData.company_name?.trim() || null,
+        company_mof: formData.company_mof?.trim() || null,
+        company_address: formData.company_address?.trim() || null,
+      };
       if (editingContact) {
-        await crmService.updateContact(editingContact.id, formData);
+        await crmService.updateContact(editingContact.id, payload);
       } else {
-        await crmService.createContact(formData);
+        await crmService.createContact(payload);
       }
       setEditingContact(null);
       setIsNewModalOpen(false);
@@ -74,7 +83,7 @@ export default function CrmContactsTab({ onStartChat }: CrmContactsTabProps) {
             <Search size={16} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
             <input
               type="text"
-              placeholder="Search by name, phone (+961...), notes..."
+              placeholder="Search by name, company, phone (+961...), notes..."
               value={search}
               onChange={e => setSearch(e.target.value)}
               style={{ width: '100%', padding: '8px 10px 8px 34px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '13px', outline: 'none' }}
@@ -109,7 +118,17 @@ export default function CrmContactsTab({ onStartChat }: CrmContactsTabProps) {
           </span>
           <button
             onClick={() => {
-              setFormData({ name: '', phone_e164: '', email: '', category: 'Regular', notes: '', whatsapp_opt_in: true });
+              setFormData({
+                name: '',
+                phone_e164: '',
+                email: '',
+                category: 'Regular',
+                company_name: '',
+                company_mof: '',
+                company_address: '',
+                notes: '',
+                whatsapp_opt_in: true,
+              });
               setIsNewModalOpen(true);
             }}
             style={{
@@ -169,6 +188,12 @@ export default function CrmContactsTab({ onStartChat }: CrmContactsTabProps) {
                       </div>
                       <div>
                         <div style={{ fontWeight: 600, color: 'var(--text-main)' }}>{c.name || 'Anonymous Guest'}</div>
+                        {c.company_name && (
+                          <div style={{ fontSize: '11px', color: '#4338ca', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '2px' }}>
+                            <Building2 size={11} />
+                            <span>{c.company_name}{c.company_mof ? ` (${c.company_mof})` : ''}</span>
+                          </div>
+                        )}
                         {c.email && <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{c.email}</div>}
                       </div>
                     </div>
@@ -239,6 +264,9 @@ export default function CrmContactsTab({ onStartChat }: CrmContactsTabProps) {
                             phone_e164: c.phone_e164,
                             email: c.email || '',
                             category: c.category || 'Regular',
+                            company_name: c.company_name || '',
+                            company_mof: c.company_mof || '',
+                            company_address: c.company_address || '',
                             notes: c.notes || '',
                             whatsapp_opt_in: c.whatsapp_opt_in !== false,
                           });
@@ -269,7 +297,7 @@ export default function CrmContactsTab({ onStartChat }: CrmContactsTabProps) {
       {/* Edit / New Modal */}
       {(editingContact || isNewModalOpen) && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px' }}>
-          <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', width: '100%', maxWidth: '480px', padding: '24px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)' }}>
+          <div style={{ backgroundColor: '#ffffff', borderRadius: '12px', width: '100%', maxWidth: '500px', maxHeight: '90vh', overflowY: 'auto', padding: '24px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700 }}>
                 {editingContact ? 'Edit WhatsApp Contact' : 'Create New Contact'}
@@ -327,6 +355,44 @@ export default function CrmContactsTab({ onStartChat }: CrmContactsTabProps) {
                   <option value="Loyal">Loyal Customer</option>
                   <option value="Corporate">Corporate</option>
                 </select>
+              </div>
+
+              <div style={{ backgroundColor: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: '8px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ fontSize: '11px', fontWeight: 700, color: '#3730a3', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Building2 size={13} /> Company Info (For Corporate Receipts — Optional)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, marginBottom: '4px', color: '#334155' }}>Company Name</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. ABC Holding S.A.L."
+                      value={formData.company_name || ''}
+                      onChange={e => setFormData({ ...formData, company_name: e.target.value })}
+                      style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', border: '1px solid #c7d2fe', fontSize: '13px', backgroundColor: '#fff' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, marginBottom: '4px', color: '#334155' }}>MOF / Tax Number</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 123456-601"
+                      value={formData.company_mof || ''}
+                      onChange={e => setFormData({ ...formData, company_mof: e.target.value })}
+                      style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', border: '1px solid #c7d2fe', fontSize: '13px', backgroundColor: '#fff', fontFamily: 'monospace' }}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '11px', fontWeight: 600, marginBottom: '4px', color: '#334155' }}>Company Address</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Downtown Beirut, Bldg 4"
+                    value={formData.company_address || ''}
+                    onChange={e => setFormData({ ...formData, company_address: e.target.value })}
+                    style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', border: '1px solid #c7d2fe', fontSize: '13px', backgroundColor: '#fff' }}
+                  />
+                </div>
               </div>
 
               <div>

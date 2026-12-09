@@ -48,6 +48,9 @@ export interface WhatsAppContact {
   whatsapp_opt_in_at?: string | null;
   whatsapp_opt_in_source?: string | null;
   category?: string | null;
+  company_name?: string | null;
+  company_mof?: string | null;
+  company_address?: string | null;
   restaurant_id: string;
   created_at?: string;
   updated_at?: string;
@@ -404,10 +407,25 @@ export const crmService = {
 
     if (searchQuery.trim()) {
       const term = searchQuery.trim();
-      query = query.or(`name.ilike.%${term}%,phone_e164.ilike.%${term}%,notes.ilike.%${term}%`);
+      query = query.or(`name.ilike.%${term}%,phone_e164.ilike.%${term}%,company_name.ilike.%${term}%,notes.ilike.%${term}%`);
     }
 
-    const { data, error } = await query;
+    let { data, error } = await query;
+    if (error && String(error.message || '').toLowerCase().includes('company_name')) {
+      // Fallback if migration hasn't been applied yet
+      let legacyQuery = supabase
+        .from('whatsapp_contacts')
+        .select('*')
+        .eq('restaurant_id', restaurantId)
+        .order('name', { ascending: true, nullsFirst: false });
+      if (optInFilter === 'opted_in') legacyQuery = legacyQuery.eq('whatsapp_opt_in', true);
+      else if (optInFilter === 'opted_out') legacyQuery = legacyQuery.eq('whatsapp_opt_in', false);
+      if (searchQuery.trim()) {
+        const term = searchQuery.trim();
+        legacyQuery = legacyQuery.or(`name.ilike.%${term}%,phone_e164.ilike.%${term}%,notes.ilike.%${term}%`);
+      }
+      ({ data, error } = await legacyQuery);
+    }
     if (error) {
       console.error('Failed to get contacts:', error);
       throw error;

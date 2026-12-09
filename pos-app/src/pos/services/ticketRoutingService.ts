@@ -1,4 +1,10 @@
 import { supabase, getGlobalRestaurantId } from '../../api/supabase';
+import {
+  fetchHubSnapshot,
+  getLocalHubBaseUrl,
+  loadOfflineCache,
+  saveOfflineCache
+} from './localHubClient';
 
 export interface PosPrinter {
   id: string;
@@ -52,9 +58,61 @@ export interface ExpandedPrepItem {
  * with Round 1's key, while true duplicate dispatches of the exact same batch still
  * deduplicate safely across LAN bridge and cloud queue.
  */
+function extractItemNote(item: any): string {
+  if (!item || typeof item !== 'object') return '';
+  const raw =
+    item.note ??
+    item.comment ??
+    item.notes ??
+    item.comments ??
+    item.special_instructions ??
+    item.kitchen_note ??
+    item.item_note ??
+    '';
+  return String(raw || '').trim();
+}
+
+function sanitizeOrderNoteForKitchen(raw: any): string {
+  if (!raw) return '';
+  let text = String(raw).trim();
+  if (!text) return '';
+  // Strip internal POS system markers that are not kitchen instructions
+  text = text
+    .replace(/\[BILL_PRINTED\]/gi, '')
+    .replace(/\[PAID_IN_ADVANCE\]/gi, '')
+    .replace(/driver_phone:[^\s|]+/gi, '')
+    .replace(/Toters Import Ref\s+\S+/gi, '')
+    .replace(/Completed via Driver Handover[^|]*/gi, '')
+    .replace(/^\s*[|,-]+\s*|\s*[|,-]+\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return text;
+}
+
+function extractOrderNote(meta: any): string {
+  if (!meta || typeof meta !== 'object') return '';
+  const candidates = [
+    meta.order_note,
+    meta.order_notes,
+    meta.special_instructions,
+    meta.notes,
+    meta.note,
+    meta.comment,
+    meta.comments
+  ];
+  const parts: string[] = [];
+  for (const c of candidates) {
+    const cleaned = sanitizeOrderNoteForKitchen(c);
+    if (cleaned && !parts.includes(cleaned)) {
+      parts.push(cleaned);
+    }
+  }
+  return parts.join(' | ');
+}
+
 function computePrintBatchHash(items: ExpandedPrepItem[]): string {
   const canonical = items
-    .map(it => `${it.line_item_id || it.original_item_id || it.name}:${it.base_qty || 0}+${it.qty}`)
+    .map(it => `${it.line_item_id || it.original_item_id || it.name}:${it.base_qty || 0}+${it.qty}:${(it.note || it.notes || '').trim()}`)
     .sort()
     .join('|');
   let hash = 0x811c9dc5;
@@ -83,6 +141,10 @@ export interface OrderPrintMetadata {
   scheduled_for?: string;
   scheduled_time_display?: string;
   scheduled_notes?: string;
+  order_note?: string;
+  special_instructions?: string;
+  notes?: string;
+  comment?: string;
 }
 
 export interface PhysicalPrinterTicketJob {
@@ -104,6 +166,64 @@ interface CachedBranchConfig {
 }
 const configCache = new Map<string, CachedBranchConfig>();
 const CACHE_TTL_MS = 60 * 1000; // 1 minute TTL
+
+// Lightweight cache for product routing metadata when callers omit productsCatalog (e.g. OrdersHubScreen reprints)
+const productRoutingCatalogCache = new Map<string, { items: any[]; timestamp: number }>();
+
+async function loadProductRoutingCatalog(restaurantId?: string): Promise<any[]> {
+  const rId = restaurantId || getGlobalRestaurantId() || '79256f11-a9f8-4fec-901d-69baf929762d';
+  const cached = productRoutingCatalogCache.get(rId);
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+    return cached.items;
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Browser offline');
+    }
+    const [prodRes, catRes] = await Promise.all([
+      supabase
+        .from('products')
+        .select('id, name, category_id, preparation_section, prep_print_override, concept_id')
+        .eq('restaurant_id', rId),
+      supabase
+        .from('categories')
+        .select('id, name, section')
+        .eq('restaurant_id', rId)
+    ]);
+    if (prodRes.error) throw prodRes.error;
+    const catMap = new Map<string, { name: string; section?: string | null }>();
+    (catRes.data || []).forEach((c: any) => {
+      catMap.set(String(c.id), { name: c.name, section: c.section });
+    });
+    const items = (prodRes.data || []).map((p: any) => {
+      const cat = p.category_id ? catMap.get(String(p.category_id)) : undefined;
+      return {
+        id: p.id,
+        name: p.name,
+        category_id: p.category_id,
+        category_name: cat?.name || '',
+        category_section: cat?.section || undefined,
+        preparation_section: p.preparation_section || null,
+        prep_print_override: p.prep_print_override || null,
+        concept_id: p.concept_id || undefined
+      };
+    });
+    productRoutingCatalogCache.set(rId, { items, timestamp: Date.now() });
+    if (items.length > 0) {
+      saveOfflineCache(`product_routing_${rId}`, items);
+    }
+    return items;
+  } catch (err) {
+    console.warn('Could not load product routing catalog from cloud, checking offline cache:', err);
+    const localCached = loadOfflineCache<any[]>(`product_routing_${rId}`);
+    if (localCached?.data && Array.isArray(localCached.data)) {
+      productRoutingCatalogCache.set(rId, { items: localCached.data, timestamp: Date.now() });
+      return localCached.data;
+    }
+    return cached?.items || [];
+  }
+}
 
 /**
  * Loads and caches active printer configurations and section routes for a branch.
@@ -129,6 +249,9 @@ export async function loadBranchPrinterConfig(branchId?: string, restaurantId?: 
   }
 
   try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Browser offline');
+    }
     const [printersRes, routesRes] = await Promise.all([
       supabase
         .from('pos_printers')
@@ -144,6 +267,10 @@ export async function loadBranchPrinterConfig(branchId?: string, restaurantId?: 
         .eq('branch_id', targetBranch)
     ]);
 
+    if (printersRes.error && routesRes.error) {
+      throw new Error(printersRes.error.message || 'Supabase printer query failed');
+    }
+
     const printers = (printersRes.data || []) as PosPrinter[];
     const routes = (routesRes.data || []) as PosPrinterSectionRoute[];
 
@@ -155,10 +282,40 @@ export async function loadBranchPrinterConfig(branchId?: string, restaurantId?: 
 
     const result = { printers, routes, mainBillPrinter, fallbackPrepPrinter, timestamp: Date.now() };
     configCache.set(cacheKey, result);
+    if (printers.length > 0) {
+      saveOfflineCache(`printers_${cacheKey}`, { printers, routes, mainBillPrinter, fallbackPrepPrinter });
+    }
     return result;
   } catch (err) {
-    console.warn('Could not load branch printer config, falling back to local defaults:', err);
-    // Safe hardcoded fallback for offline mode
+    console.warn('Could not load branch printer config from cloud, checking Local Hub & offline cache:', err);
+
+    // 1. Try Local Store Hub snapshot (authoritative on-premise disk cache)
+    const hubSnap = await fetchHubSnapshot();
+    if (hubSnap && Array.isArray(hubSnap.printers) && hubSnap.printers.length > 0) {
+      const printers = hubSnap.printers as PosPrinter[];
+      const routes = (hubSnap.routes || []) as PosPrinterSectionRoute[];
+      const mainBillPrinter = printers.find(p => p.is_receipt_printer) || printers.find(p => p.name.toLowerCase() === 'main') || printers[0] || null;
+      const fallbackPrepPrinter = printers.find(p => p.is_fallback) || printers.find(p => p.name.toLowerCase().includes('kitchen')) || printers[0] || null;
+      const result = { printers, routes, mainBillPrinter, fallbackPrepPrinter, timestamp: Date.now() };
+      configCache.set(cacheKey, result);
+      saveOfflineCache(`printers_${cacheKey}`, { printers, routes, mainBillPrinter, fallbackPrepPrinter });
+      return result;
+    }
+
+    // 2. Try browser localStorage persistent cache from last online session
+    const localCached = loadOfflineCache<{
+      printers: PosPrinter[];
+      routes: PosPrinterSectionRoute[];
+      mainBillPrinter: PosPrinter | null;
+      fallbackPrepPrinter: PosPrinter | null;
+    }>(`printers_${cacheKey}`);
+    if (localCached?.data && Array.isArray(localCached.data.printers) && localCached.data.printers.length > 0) {
+      const result = { ...localCached.data, timestamp: Date.now() };
+      configCache.set(cacheKey, result);
+      return result;
+    }
+
+    // 3. Last-resort hardcoded fallback if never synced before
     const defaultKitchen: PosPrinter = {
       id: 'default-kitchen',
       restaurant_id: rId,
@@ -221,17 +378,18 @@ export function resolveItemPreparationSection(
   let itemConceptId = String(item.concept_id || '').trim();
 
   // 1. Check if item has explicit properties directly
-  let section = item.preparation_section || '';
+  let section = String(item.preparation_section || '').trim();
   let override = item.prep_print_override || null;
 
   // 2. Check catalog if not present on item
   if ((!section || !override || !cName || !cSection || !itemConceptId) && productsCatalog && productsCatalog.length > 0) {
     const matched = productsCatalog.find(p => (
       (item.product_id && String(p.id) === String(item.product_id)) ||
-      (p.name && p.name.toLowerCase() === pName.toLowerCase())
+      (item.id && String(p.id) === String(item.id)) ||
+      (p.name && p.name.trim().toLowerCase() === pName.toLowerCase())
     ));
     if (matched) {
-      if (!section && matched.preparation_section) section = matched.preparation_section;
+      if (!section && matched.preparation_section) section = String(matched.preparation_section).trim();
       if (!override && matched.prep_print_override) override = matched.prep_print_override;
       if (!cName) cName = String(matched.category_name || matched.category || matched.categories?.name || '').trim();
       if (!cSection && matched.category_section) cSection = String(matched.category_section).trim();
@@ -251,7 +409,7 @@ export function resolveItemPreparationSection(
     const isOvrloadConcept = itemConceptId === '00000000-0000-0000-0000-000000000002' || combined.includes('ovrload');
     if (cName.toLowerCase() === 'store' || cName.toLowerCase() === 'retail' || /\b(store|retail|merch|packaged|grocery)\b/i.test(combined)) {
       section = 'Store';
-    } else if (/\b(coffee|espresso|latte|cappuccino|nescafe|nescafé|mocha|frappe|frappé|cocoa|chai|infusion|tea|teas|juice|juices|drinks|beverage|beverages|cocktail|cocktails|beer|wine|vodka|gin|whisky|mocktail|tonic|water|soda|lemonade|pepsi|cola|7up|perrier|almaza|american|americano|regular|decaf|v60|chemex|flat white|cortado|macchiato|matcha|shake|shakes|smoothie|hot chocolate|brew|milkshake|milkshakes)\b/i.test(combined)) {
+    } else if (/\b(coffee|espresso|latte|cappuccino|nescafe|nescafé|mocha|frappe|frappé|cocoa|chai|infusion|tea|teas|juice|juices|drink|drinks|soft drink|beverage|beverages|cocktail|cocktails|beer|wine|vodka|gin|whisky|mocktail|tonic|water|soda|lemonade|pepsi|cola|7up|perrier|almaza|american|americano|regular|decaf|v60|chemex|flat white|cortado|macchiato|matcha|shake|shakes|smoothie|hot chocolate|brew|milkshake|milkshakes)\b/i.test(combined)) {
       section = 'Bar';
     } else if (/\b(cake|cakes|pastry|croissant|croissants|viennoiserie|viennoiseries|cookie|cookies|brownie|eclair|tart|tarte|bakery|bread)\b/i.test(combined)) {
       section = 'Pastry';
@@ -375,6 +533,7 @@ export function expandOrderItemsForPreparation(
       const childModifiers = custs.filter((c: any) => Boolean(c.parent_option_id));
 
       if (topLevelChoices.length > 0) {
+        const parentNote = extractItemNote(item);
         for (const choice of topLevelChoices) {
           const compName = choice.name || choice.ingredient || 'Component';
           const compQty = itemQty * Number(choice.quantity || 1);
@@ -398,6 +557,11 @@ export function expandOrderItemsForPreparation(
             continue;
           }
 
+          const choiceNote = extractItemNote(choice);
+          const combinedNote = [choiceNote, parentNote]
+            .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+            .join(' | ');
+
           result.push({
             id: `comp_${item.id || item.line_item_id}_${choice.id}`,
             name: compName,
@@ -408,8 +572,8 @@ export function expandOrderItemsForPreparation(
             is_bundle_component: true,
             bundle_parent_name: item.name || 'Combo',
             modifiers: relevantMods,
-            notes: choice.note || '',
-            note: choice.note || '',
+            notes: combinedNote,
+            note: combinedNote,
             original_item_id: item.id || item.product_id,
             line_item_id: item.line_item_id,
             base_qty: Number(item.originalQty || 0)
@@ -419,6 +583,7 @@ export function expandOrderItemsForPreparation(
         // Fallback if bundle had no explicit customization items expanded
         const resolution = resolveItemPreparationSection(item, productsCatalog, routes);
         if (resolution.print_preparation_ticket) {
+          const fallbackNote = extractItemNote(item);
           result.push({
             id: item.id || item.line_item_id || Math.random().toString(),
             name: item.name,
@@ -428,8 +593,8 @@ export function expandOrderItemsForPreparation(
             print_preparation_ticket: true,
             is_bundle_component: false,
             modifiers: custs,
-            notes: item.note || item.comment || '',
-            note: item.note || item.comment || '',
+            notes: fallbackNote,
+            note: fallbackNote,
             original_item_id: item.id || item.product_id,
             line_item_id: item.line_item_id,
             base_qty: Number(item.originalQty || 0)
@@ -445,6 +610,7 @@ export function expandOrderItemsForPreparation(
         continue;
       }
 
+      const itemNote = extractItemNote(item);
       result.push({
         id: item.id || item.line_item_id || Math.random().toString(),
         name: item.name,
@@ -454,8 +620,8 @@ export function expandOrderItemsForPreparation(
         print_preparation_ticket: true,
         is_bundle_component: false,
         modifiers: item.selectedCustomizations || item.customizations || item.modifiers || [],
-        notes: item.note || item.comment || '',
-        note: item.note || item.comment || '',
+        notes: itemNote,
+        note: itemNote,
         original_item_id: item.id || item.product_id,
         line_item_id: item.line_item_id,
         base_qty: Number(item.originalQty || 0)
@@ -483,12 +649,17 @@ export async function buildPreparationPrintJobs(params: {
   excludedNoPrintCount: number;
 }> {
   const branchId = params.branchId || '9c214659-9cc7-4f33-b115-cbbb8a823a94';
-  const config = await loadBranchPrinterConfig(branchId, params.restaurantId);
+  const [config, catalog] = await Promise.all([
+    loadBranchPrinterConfig(branchId, params.restaurantId),
+    params.productsCatalog && params.productsCatalog.length > 0
+      ? Promise.resolve(params.productsCatalog)
+      : loadProductRoutingCatalog(params.restaurantId)
+  ]);
 
   // 1. Expand items and filter out intentional No-Print items
   const expandedItems = expandOrderItemsForPreparation(
     params.items,
-    params.productsCatalog,
+    catalog,
     config.routes
   );
 
@@ -547,6 +718,7 @@ export async function buildPreparationPrintJobs(params: {
       ? `PRE-ORDER (DUE: ${dueTime})`
       : sectionName.toUpperCase();
 
+    const cleanedOrderNote = extractOrderNote(meta);
     const ticketPayload = {
       isKitchenTicket: true,
       concept_name: meta.concept_name || undefined,
@@ -570,40 +742,47 @@ export async function buildPreparationPrintJobs(params: {
       is_scheduled: isSched,
       scheduled_for: meta.scheduled_for || null,
       scheduled_time_display: meta.scheduled_time_display || null,
-      scheduled_notes: meta.scheduled_notes || null,
+      scheduled_notes: meta.scheduled_notes ? String(meta.scheduled_notes).trim() : null,
+      order_note: cleanedOrderNote || null,
+      special_instructions: cleanedOrderNote || null,
       // Items grouped with parent bundle headers
-      items: group.items.map(it => ({
-        name: it.name,
-        qty: it.quantity,
-        quantity: it.quantity,
-        is_bundle_component: it.is_bundle_component,
-        bundle_parent_name: it.bundle_parent_name || null,
-        note: it.note || it.notes || '',
-        modifiers: (it.modifiers || []).map((m: any) => {
-          if (typeof m === 'string') return m;
-          const mName = (m.name || m.ingredient || m.option_name || m.label || m.customization_name || '').trim();
-          const groupLower = (m.option_group_name || '').toLowerCase();
-          const typeLower = (m.customization_type || m.type || '').toLowerCase();
-          const isRem = (
-            m.action === 'remove' ||
-            m.action === 'no' ||
-            typeLower === 'removal' ||
-            typeLower === 'remove' ||
-            groupLower.includes('remove') ||
-            mName.toLowerCase().startsWith('no ') ||
-            mName.toLowerCase().startsWith('without ') ||
-            mName.toLowerCase().startsWith('remove: ') ||
-            mName.startsWith('- ')
-          );
-          return {
-            name: mName,
-            action: isRem ? 'remove' : 'add',
-            customization_type: isRem ? 'removal' : (m.customization_type || m.type || 'addon'),
-            option_group_name: m.option_group_name || undefined,
-            quantity: Number(m.quantity || m.qty || 1)
-          };
-        })
-      }))
+      items: group.items.map(it => {
+        const itemNote = (it.note || it.notes || '').trim();
+        return {
+          name: it.name,
+          qty: it.quantity,
+          quantity: it.quantity,
+          is_bundle_component: it.is_bundle_component,
+          bundle_parent_name: it.bundle_parent_name || null,
+          note: itemNote,
+          notes: itemNote,
+          comment: itemNote,
+          modifiers: (it.modifiers || []).map((m: any) => {
+            if (typeof m === 'string') return m;
+            const mName = (m.name || m.ingredient || m.option_name || m.label || m.customization_name || '').trim();
+            const groupLower = (m.option_group_name || '').toLowerCase();
+            const typeLower = (m.customization_type || m.type || '').toLowerCase();
+            const isRem = (
+              m.action === 'remove' ||
+              m.action === 'no' ||
+              typeLower === 'removal' ||
+              typeLower === 'remove' ||
+              groupLower.includes('remove') ||
+              mName.toLowerCase().startsWith('no ') ||
+              mName.toLowerCase().startsWith('without ') ||
+              mName.toLowerCase().startsWith('remove: ') ||
+              mName.startsWith('- ')
+            );
+            return {
+              name: mName,
+              action: isRem ? 'remove' : 'add',
+              customization_type: isRem ? 'removal' : (m.customization_type || m.type || 'addon'),
+              option_group_name: m.option_group_name || undefined,
+              quantity: Number(m.quantity || m.qty || 1)
+            };
+          })
+        };
+      })
     };
 
     const orderKeyPart = (!meta.order_id || String(meta.order_id) === 'Chit')
@@ -699,6 +878,53 @@ export async function buildMainBillPrintJob(params: {
     (isDefaultNeo && typeof window !== 'undefined' ? localStorage.getItem('flow_pos_logo_url') : null) ||
     '';
 
+  // FLOW Loyalty Receipt QR (NÉO eligible customer receipts only; fast 1.5s fail-open timeout so printing is never blocked)
+  let loyaltyPayload: {
+    qr_url: string;
+    points: number;
+    is_estimated: boolean;
+    already_attributed: boolean;
+    qr_mode: 'native';
+  } | undefined = undefined;
+
+  const orderSourceLower = String(ord.order_source || ord.orderSource || 'POS').toLowerCase();
+  const isExcludedChannel = orderSourceLower.includes('toter') || orderSourceLower.includes('nok');
+  const numericOrderId = Number(ord.id || ord.order_id);
+
+  if (isDefaultNeo && !isExcludedChannel && Number.isFinite(numericOrderId) && numericOrderId > 0 && typeof fetch === 'function') {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 1500) : null;
+      try {
+        const resp = await fetch('/api/loyalty/tokens/issue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pos_order_id: numericOrderId,
+            base_url: typeof window !== 'undefined' ? window.location.origin : 'https://flowonline.me',
+          }),
+          signal: controller?.signal,
+        });
+        if (resp.ok) {
+          const qrData = await resp.json().catch(() => null);
+          if (qrData?.eligible && qrData?.qr_url && String(qrData.qr_url).startsWith('http')) {
+            loyaltyPayload = {
+              qr_url: String(qrData.qr_url).trim(),
+              points: Math.max(0, Math.trunc(Number(qrData.points || 0))),
+              is_estimated: Boolean(qrData.is_estimated || isPre),
+              already_attributed: Boolean(qrData.already_attributed),
+              qr_mode: 'native',
+            };
+          }
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch {
+      // Non-blocking: receipt still prints normally if loyalty service is dormant or offline
+    }
+  }
+
   const payload = {
     isPreCheck: isPre,
     is_reprint: Boolean(ord.is_reprint),
@@ -721,6 +947,10 @@ export async function buildMainBillPrintJob(params: {
     customer_name: ord.customer_name || ord.customerName || '',
     customer_phone: ord.customer_phone || ord.customerPhone || '',
     delivery_address: ord.delivery_address || ord.deliveryAddress || '',
+    billing_type: ((ord.billing_type || ord.billingType) === 'company' && (ord.company_name || ord.companyName)) ? 'company' : 'personal',
+    company_name: ((ord.billing_type || ord.billingType) === 'company' && (ord.company_name || ord.companyName)) ? (ord.company_name || ord.companyName) : undefined,
+    company_mof: ((ord.billing_type || ord.billingType) === 'company' && (ord.company_name || ord.companyName)) ? (ord.company_mof || ord.companyMof || undefined) : undefined,
+    company_address: ((ord.billing_type || ord.billingType) === 'company' && (ord.company_name || ord.companyName)) ? (ord.company_address || ord.companyAddress || undefined) : undefined,
     table_label: ord.table_label || ord.table_code || 'N/A',
     guest_count: ord.guest_count || 1,
     waiter_name: ord.waiter_name || ord.waiter_reference || 'Staff',
@@ -734,7 +964,8 @@ export async function buildMainBillPrintJob(params: {
     currency: ord.currency || 'USD',
     exchange_rate: ord.exchange_rate || 90000,
     items,
-    footer: conceptFooter
+    footer: conceptFooter,
+    ...(loyaltyPayload ? { loyalty: loyaltyPayload } : {})
   };
 
   const actionUuid = params.printRequestId || ord.print_request_id || ord.bill_request_id || `${ord.id || ord.order_id}_${isPre ? 'precheck' : 'settled'}`;
@@ -814,12 +1045,17 @@ export async function buildCancellationPrintJobs(params: {
   reason?: string;
 }): Promise<PhysicalPrinterTicketJob[]> {
   const branchId = params.branchId || '9c214659-9cc7-4f33-b115-cbbb8a823a94';
-  const config = await loadBranchPrinterConfig(branchId, params.restaurantId);
+  const [config, catalog] = await Promise.all([
+    loadBranchPrinterConfig(branchId, params.restaurantId),
+    params.productsCatalog && params.productsCatalog.length > 0
+      ? Promise.resolve(params.productsCatalog)
+      : loadProductRoutingCatalog(params.restaurantId)
+  ]);
 
   // Expand combos if whole combos were cancelled
   const expandedItems = expandOrderItemsForPreparation(
     params.cancelledItems,
-    params.productsCatalog,
+    catalog,
     config.routes
   );
 
@@ -999,8 +1235,9 @@ export async function dispatchPhysicalPrintJobs(jobs: PhysicalPrinterTicketJob[]
   if (storedIp === '192.168.18.195') storedIp = null;
   const bridgeIp = storedIp || defaultHost;
   const bridgePort = localStorage.getItem('flow_pos_print_server_port') || '9191';
-  const bridgeUrl = `http://${bridgeIp}:${bridgePort}/print`;
-  const shouldSkipDirectBridge = isHttpsPublic && !storedIp;
+  const hubBase = getLocalHubBaseUrl();
+  const bridgeUrl = hubBase ? `${hubBase}/print` : `http://${bridgeIp}:${bridgePort}/print`;
+  const shouldSkipDirectBridge = !hubBase && isHttpsPublic && !storedIp;
 
   const results: Array<{ printer: string; success: boolean; error?: string }> = [];
   let dispatchedCount = 0;
@@ -1072,21 +1309,23 @@ export async function dispatchPhysicalPrintJobs(jobs: PhysicalPrinterTicketJob[]
       if (res.ok) {
         printSuccess = true;
         dispatchedCount++;
-        // Record as already sent so cloud worker will NOT re-print it!
-        try {
-          await supabase.from('pos_print_jobs').insert({
-            restaurant_id: job.printer.restaurant_id || getGlobalRestaurantId(),
-            branch_id: job.printer.branch_id,
-            order_id: orderIdNum,
-            printer_id: job.printer.id,
-            section_key: job.section_key,
-            job_type: job.ticket_type,
-            status: 'sent',
-            payload: job.ticket_payload,
-            idempotency_key: job.idempotency_key,
-            completed_at: new Date().toISOString()
-          });
-        } catch (dbErr) {}
+        // Record as already sent (non-blocking) so cloud worker will NOT re-print it, without stalling offline prints!
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void Promise.resolve(
+            supabase.from('pos_print_jobs').insert({
+              restaurant_id: job.printer.restaurant_id || getGlobalRestaurantId(),
+              branch_id: job.printer.branch_id,
+              order_id: orderIdNum,
+              printer_id: job.printer.id,
+              section_key: job.section_key,
+              job_type: job.ticket_type,
+              status: 'sent',
+              payload: job.ticket_payload,
+              idempotency_key: job.idempotency_key,
+              completed_at: new Date().toISOString()
+            })
+          ).catch(() => {});
+        }
       } else {
         printError = `Print server status: ${res.status}`;
         failedCount++;

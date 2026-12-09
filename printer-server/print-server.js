@@ -45,6 +45,43 @@ if (fs.existsSync(CONFIG_FILE)) {
   }
 }
 
+// Staging isolation guard: when FLOW_ENV=staging, override from staging env vars,
+// positively verify FLOW_APPROVED_STAGING_PROJECT_REF, and refuse production Supabase.
+const DISABLE_BG = String(process.env.DISABLE_BACKGROUND_PROCESSING || '').toLowerCase() === 'true';
+if (String(process.env.FLOW_ENV || '').toLowerCase() === 'staging') {
+  const stagingUrl = String(process.env.STAGING_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
+  const stagingKey = String(process.env.STAGING_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  const approvedRef = String(process.env.FLOW_APPROVED_STAGING_PROJECT_REF || '').trim().toLowerCase();
+  if (!stagingUrl || !stagingKey) {
+    console.error('[PrintServer] STAGING_ISOLATION_ERROR: STAGING_SUPABASE_URL and STAGING_SUPABASE_ANON_KEY are required in staging.');
+    process.exit(1);
+  }
+  if (!approvedRef) {
+    console.error('[PrintServer] STAGING_ISOLATION_ERROR: FLOW_APPROVED_STAGING_PROJECT_REF is required for positive staging verification.');
+    process.exit(1);
+  }
+  const blockedProdRefs = ['ilrlychrraagugntqdfr', 'ibtbcgkkixkglnhhrrpu', 'nigtjaiwnmjdnmjtdlof', 'dybtzulafvtyfuqwsvkk'];
+  if (blockedProdRefs.some((ref) => stagingUrl.toLowerCase().includes(ref) || approvedRef === ref)) {
+    console.error('[PrintServer] STAGING_ISOLATION_ERROR: Refusing to start staging print server against production Supabase.');
+    process.exit(1);
+  }
+  if (!stagingUrl.toLowerCase().includes(approvedRef)) {
+    console.error(`[PrintServer] STAGING_ISOLATION_ERROR: URL does not match approved staging ref "${approvedRef}".`);
+    process.exit(1);
+  }
+  config.supabase_url = stagingUrl;
+  config.supabase_anon_key = stagingKey;
+  if (process.env.HTTP_PORT) {
+    config.http_port = Number(process.env.HTTP_PORT);
+  }
+  if (process.env.PRINT_JOURNAL_PATH) {
+    config.journal_path = process.env.PRINT_JOURNAL_PATH;
+  }
+  if (DISABLE_BG) {
+    config.enable_realtime = false;
+  }
+}
+
 // Ensure data folder exists
 const DATA_DIR = path.dirname(path.resolve(__dirname, config.journal_path));
 if (!fs.existsSync(DATA_DIR)) {
@@ -70,8 +107,19 @@ const supabase = createClient(config.supabase_url, config.supabase_anon_key, {
   auth: { persistSession: false, autoRefreshToken: false }
 });
 
-// ── 4. Dynamic Admin Settings Cache ─────────────────────────────────────────
-// Automatically refreshed from database so changes in Admin apply instantly!
+// ── 4. Dynamic Admin Settings Cache + Local Store Hub ───────────────────────
+// Automatically refreshed from database and persisted to disk for full offline operation!
+let createLocalHub = null;
+try {
+  ({ createLocalHub } = require('./local-hub'));
+} catch (err) {
+  if (err && err.code === 'MODULE_NOT_FOUND') {
+    console.warn('[LocalHub] ./local-hub.js not found — running in print-server-only mode.');
+  } else {
+    throw err;
+  }
+}
+
 let adminSettings = {
   exchange_rate: 90000,
   vat_rate: 11,
@@ -85,6 +133,34 @@ let adminSettings = {
   fallbackPrinter: null,
   lastSyncAt: null
 };
+
+const localHub = createLocalHub && !DISABLE_BG
+  ? createLocalHub({
+      baseDir: __dirname,
+      dataDir: DATA_DIR,
+      config,
+      supabase,
+      getAdminSettings: () => adminSettings
+    })
+  : {
+      loadCachedAdminSettings: () => null,
+      saveCachedAdminSettings: () => {},
+      getCachedLogoBuffer: () => null,
+      saveCachedLogoBuffer: () => {},
+      handleRequest: async () => false,
+      getCloudStatus: () => ({ online: true }),
+      getPendingSyncCount: () => 0
+    };
+
+// Hydrate last known printers, routes & settings from disk immediately (survives offline reboots)
+const cachedAdminSettings = localHub.loadCachedAdminSettings();
+if (cachedAdminSettings) {
+  adminSettings = {
+    ...adminSettings,
+    ...cachedAdminSettings
+  };
+  console.log(`[LocalHub] Restored ${(adminSettings.printers || []).length} printer(s) and ${(adminSettings.routes || []).length} route(s) from disk cache.`);
+}
 
 async function syncAdminSettings() {
   try {
@@ -165,21 +241,33 @@ async function syncAdminSettings() {
       adminSettings.conceptsByKey = nextConcepts;
     }
 
-    adminSettings.lastSyncAt = new Date().toISOString();
+    const anyCloudData =
+      (printersRes.status === 'fulfilled' && Array.isArray(printersRes.value.data)) ||
+      (routesRes.status === 'fulfilled' && Array.isArray(routesRes.value.data)) ||
+      (appSettingsRes.status === 'fulfilled' && Array.isArray(appSettingsRes.value.data));
+
+    if (anyCloudData) {
+      adminSettings.lastSyncAt = new Date().toISOString();
+      localHub.saveCachedAdminSettings(adminSettings);
+    }
     // Silent success log
   } catch (err) {
     console.warn('[AdminSync] Could not refresh admin settings (will retry):', err.message);
   }
 }
 
-// Initial Sync and recurring poll
-syncAdminSettings();
-setInterval(syncAdminSettings, config.sync_interval_ms);
+// Initial Sync and recurring poll (disabled in isolated staging test mode)
+if (!DISABLE_BG) {
+  syncAdminSettings();
+  setInterval(syncAdminSettings, config.sync_interval_ms);
+}
 
 // ── 5. ESC/POS Command Constants ────────────────────────────────────────────
 const ESC = '\x1B';
+const FS  = '\x1C';
 const GS  = '\x1D';
-const INIT         = ESC + '@';
+const CANCEL_CHINESE = FS + '.'; // Disable 2-byte Chinese/GBK mode so high bytes never swallow newlines/text
+const INIT         = ESC + '@' + CANCEL_CHINESE;
 const ALIGN_LEFT   = ESC + 'a\x00';
 const ALIGN_CENTER = ESC + 'a\x01';
 const ALIGN_RIGHT  = ESC + 'a\x02';
@@ -206,9 +294,25 @@ function divider(c = '-', len = 42) {
   return c.repeat(len) + '\n';
 }
 
+function sanitizeEscPosText(value) {
+  return String(value ?? '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\u00D7/g, 'x')
+    .replace(/\u2022/g, '*')
+    .replace(/\u20AC/g, 'EUR')
+    .replace(/\u00A3/g, 'GBP')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x00-\x7F]/g, '');
+}
+
 function padLine(left, right, width = 42) {
-  const l = String(left || '');
-  const r = String(right || '');
+  const l = sanitizeEscPosText(left);
+  const r = sanitizeEscPosText(right);
   const spaces = Math.max(1, width - l.length - r.length);
   return l + ' '.repeat(spaces) + r + '\n';
 }
@@ -387,9 +491,15 @@ async function getEscPosLogo(logoUrl, paperWidth = 80) {
     if (trimmed.startsWith('data:image/png;base64,')) {
       buf = Buffer.from(trimmed.slice('data:image/png;base64,'.length), 'base64');
     } else if (/^https?:\/\//i.test(trimmed)) {
-      const res = await fetch(trimmed, { signal: AbortSignal.timeout(2500) });
-      if (res.ok) {
-        buf = Buffer.from(await res.arrayBuffer());
+      const diskCached = localHub.getCachedLogoBuffer(trimmed);
+      if (diskCached) {
+        buf = diskCached;
+      } else {
+        const res = await fetch(trimmed, { signal: AbortSignal.timeout(2500) });
+        if (res.ok) {
+          buf = Buffer.from(await res.arrayBuffer());
+          localHub.saveCachedLogoBuffer(trimmed, buf);
+        }
       }
     } else if (fs.existsSync(trimmed)) {
       buf = fs.readFileSync(trimmed);
@@ -408,7 +518,7 @@ async function getEscPosLogo(logoUrl, paperWidth = 80) {
  */
 async function formatCustomerBill(json, paperWidth = 80) {
   const W = getLineWidth(paperWidth);
-  let out = INIT;
+  let out = '';
   const isPreCheck = json.isPreCheck === true || json.title?.includes('PRE-CHECK') || json.title?.includes('GUEST CHECK');
 
   const conceptsByKey = adminSettings.conceptsByKey || {};
@@ -441,9 +551,7 @@ async function formatCustomerBill(json, paperWidth = 80) {
     (isDefaultNeo ? (adminSettings.logo_url || '') : '');
 
   const logoRaster = await getEscPosLogo(conceptLogoUrl, paperWidth);
-  if (logoRaster) {
-    out += logoRaster;
-  }
+  const headerPrefix = INIT + (logoRaster || '');
 
   out += ALIGN_CENTER + BOLD_ON;
   const headerBrandName = (json.concept_name || (conceptMeta && conceptMeta.name) || json.restaurant_name || adminSettings.restaurant_name || 'NÉO BEIRUT').toUpperCase();
@@ -463,21 +571,43 @@ async function formatCustomerBill(json, paperWidth = 80) {
   out += NORMAL + divider('=', W);
 
   out += ALIGN_LEFT;
-  const orderTypeLower = String(json.order_type || '').toLowerCase();
-  const isDeliveryOrder = orderTypeLower === 'delivery' || Number(json.delivery_fee || 0) > 0;
+  const orderTypeLower = String(json.order_type || json.orderType || '').toLowerCase();
+  const parsedDeliveryFee = Number(json.delivery_fee ?? json.deliveryFee ?? json.delivery_charge ?? json.delivery_charges ?? 0) || 0;
+  const isDeliveryOrder = orderTypeLower === 'delivery' || parsedDeliveryFee > 0;
   const hasRealTable = Boolean(json.table_label && String(json.table_label).trim() !== '' && String(json.table_label).trim().toUpperCase() !== 'N/A');
   const rightOrderMeta = hasRealTable ? `Table: ${json.table_label}` : (isDeliveryOrder ? 'Delivery' : (orderTypeLower === 'pickup' ? 'Pickup' : 'Direct'));
   out += padLine(`Order: #${json.order_id || json.id || 'N/A'}`, rightOrderMeta, W);
-  const rawClientName = String(json.customer_name || json.client_name || '').trim();
-  const isGenericClient = ['direct order', 'pickup customer', 'walk-in', 'walkin', 'n/a'].includes(rawClientName.toLowerCase());
-  if (rawClientName && (isDeliveryOrder || (!hasRealTable && !isGenericClient))) {
-    out += BOLD_ON + `Client: ${rawClientName}\n` + BOLD_OFF;
-  }
-  if (isDeliveryOrder && json.customer_phone && String(json.customer_phone).trim()) {
-    out += `Phone: ${String(json.customer_phone).trim()}\n`;
-  }
-  if (isDeliveryOrder && json.delivery_address && String(json.delivery_address).trim()) {
-    out += `Address: ${String(json.delivery_address).trim()}\n`;
+  const isCompanyBilling = String(json.billing_type || '').toLowerCase() === 'company' && Boolean(String(json.company_name || '').trim());
+  const companyName = String(json.company_name || '').trim();
+  const companyMof = String(json.company_mof || '').trim();
+  const companyAddress = String(json.company_address || '').trim();
+
+  if (isCompanyBilling) {
+    out += BOLD_ON + `Company: ${companyName}\n` + BOLD_OFF;
+    if (companyMof) {
+      out += `Client MOF: ${companyMof}\n`;
+    }
+    if (companyAddress) {
+      out += `Address: ${companyAddress}\n`;
+    }
+    if (isDeliveryOrder && json.customer_phone && String(json.customer_phone).trim()) {
+      out += `Phone: ${String(json.customer_phone).trim()}\n`;
+    }
+    if (isDeliveryOrder && !companyAddress && json.delivery_address && String(json.delivery_address).trim()) {
+      out += `Address: ${String(json.delivery_address).trim()}\n`;
+    }
+  } else {
+    const rawClientName = String(json.customer_name || json.client_name || '').trim();
+    const isGenericClient = ['direct order', 'pickup customer', 'walk-in', 'walkin', 'n/a'].includes(rawClientName.toLowerCase());
+    if (rawClientName && (isDeliveryOrder || (!hasRealTable && !isGenericClient))) {
+      out += BOLD_ON + `Client: ${rawClientName}\n` + BOLD_OFF;
+    }
+    if (isDeliveryOrder && json.customer_phone && String(json.customer_phone).trim()) {
+      out += `Phone: ${String(json.customer_phone).trim()}\n`;
+    }
+    if (isDeliveryOrder && json.delivery_address && String(json.delivery_address).trim()) {
+      out += `Address: ${String(json.delivery_address).trim()}\n`;
+    }
   }
   out += padLine(`Server: ${json.waiter_name || json.server_name || 'Staff'}`, `Guests: ${json.guest_count || 1}`, W);
   out += padLine(`Date: ${new Date().toLocaleDateString()}`, `Time: ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, W);
@@ -528,7 +658,7 @@ async function formatCustomerBill(json, paperWidth = 80) {
     out += padLine('Discount:', `-$${discount.toFixed(2)}`, W);
   }
 
-  const deliveryFee = Number(json.delivery_fee || 0);
+  const deliveryFee = parsedDeliveryFee;
   if (deliveryFee > 0) {
     out += padLine('Delivery Fee:', `$${deliveryFee.toFixed(2)}`, W);
   }
@@ -568,8 +698,143 @@ async function formatCustomerBill(json, paperWidth = 80) {
 
   out += divider('-', W);
   out += (json.footer || json.footer_message || adminSettings.receipt_footer) + '\n';
-  out += FEED + CUT;
-  return out;
+
+  // ── FLOW Loyalty Receipt QR Footer (NÉO eligible receipts only; never on kitchen tickets) ──
+  let loyaltySuffix = '';
+  const loyalty = json.loyalty && typeof json.loyalty === 'object' ? json.loyalty : null;
+  if (loyalty && loyalty.qr_url && String(loyalty.qr_url).startsWith('http')) {
+    const qrUrl = String(loyalty.qr_url).trim();
+    const pts = Math.max(0, Math.trunc(Number(loyalty.points || 0)));
+    const isUnpaid = Boolean(loyalty.is_estimated || json.is_pre_check);
+    const alreadyAttributed = Boolean(loyalty.already_attributed);
+
+    let loyaltyText = divider('-', W);
+    loyaltyText += ALIGN_CENTER;
+    loyaltyText += BOLD_ON + 'GOOD TASTE DESERVES REWARDS.\n' + BOLD_OFF;
+    if (alreadyAttributed) {
+      loyaltyText += 'Points added to your NEO account.\n';
+      if (pts > 0) loyaltyText += BOLD_ON + `+${pts.toLocaleString()} POINTS EARNED\n` + BOLD_OFF;
+      loyaltyText += 'Scan to view your total balance.\n';
+    } else if (isUnpaid) {
+      loyaltyText += 'Collect your NEO points.\n';
+      if (pts > 0) loyaltyText += BOLD_ON + `ESTIMATED: ${pts.toLocaleString()} POINTS\n` + BOLD_OFF;
+    } else {
+      loyaltyText += 'Collect your NEO points.\n';
+      if (pts > 0) loyaltyText += BOLD_ON + `+${pts.toLocaleString()} POINTS\n` + BOLD_OFF;
+    }
+
+    const qrMode = String(loyalty.qr_mode || json.qr_mode || 'native').toLowerCase();
+    const qrModuleSize = W <= 32 ? 4 : 5; // 58mm -> 4, 80mm -> 5
+    let qrBytes = '';
+
+    if (qrMode === 'raster' && loyalty.qr_png_base64) {
+      try {
+        const pngBuf = Buffer.from(String(loyalty.qr_png_base64), 'base64');
+        const maxQrDots = W <= 32 ? 220 : 280;
+        qrBytes = pngBufferToEscPosRaster(pngBuf, maxQrDots);
+      } catch (e) {
+        console.warn('[PrintServer] Raster QR fallback failed, reverting to native ESC/POS QR:', e.message);
+        qrBytes = buildEscPosNativeQr(qrUrl, qrModuleSize);
+      }
+    } else {
+      qrBytes = buildEscPosNativeQr(qrUrl, qrModuleSize);
+    }
+
+    let loyaltyAfter = '\n' + ALIGN_CENTER;
+    loyaltyAfter += BOLD_ON + 'Scan. Collect. Enjoy.\n' + BOLD_OFF;
+    loyaltyAfter += 'Unlock more rewards with the NEO App.\n';
+
+    loyaltySuffix = sanitizeEscPosText(loyaltyText) + ALIGN_CENTER + qrBytes + sanitizeEscPosText(loyaltyAfter);
+  }
+
+  return headerPrefix + sanitizeEscPosText(out) + loyaltySuffix + FEED + CUT;
+}
+
+/**
+ * Generates native ESC/POS QR code bytes (GS ( k, Model 2, ECC Level M)
+ * for 58mm (moduleSize=4) and 80mm (moduleSize=5) thermal receipt printers.
+ */
+function buildEscPosNativeQr(data, moduleSize = 5) {
+  const dataBuf = Buffer.from(String(data || ''), 'utf8');
+  const len = dataBuf.length + 3;
+  const pL = len & 0xff;
+  const pH = (len >> 8) & 0xff;
+  const sizeByte = Math.max(3, Math.min(8, Number(moduleSize) || 5));
+
+  const cmds = Buffer.concat([
+    // Function 165: Select QR Model 2
+    Buffer.from([0x1d, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]),
+    // Function 167: Set module size
+    Buffer.from([0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, sizeByte]),
+    // Function 169: Set Error Correction Level M (0x31 = 15%)
+    Buffer.from([0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31]),
+    // Function 180: Store data in symbol storage area
+    Buffer.from([0x1d, 0x28, 0x6b, pL, pH, 0x31, 0x50, 0x30]),
+    dataBuf,
+    // Function 181: Print symbol
+    Buffer.from([0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30]),
+  ]);
+
+  return cmds.toString('latin1');
+}
+
+function sanitizeKitchenOrderNote(raw) {
+  if (!raw) return '';
+  return String(raw)
+    .replace(/\[BILL_PRINTED\]/gi, '')
+    .replace(/\[PAID_IN_ADVANCE\]/gi, '')
+    .replace(/driver_phone:[^\s|]+/gi, '')
+    .replace(/Toters Import Ref\s+\S+/gi, '')
+    .replace(/Completed via Driver Handover[^|]*/gi, '')
+    .replace(/^\s*[|,-]+\s*|\s*[|,-]+\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function wrapTicketNote(prefix, text, width = 38) {
+  const clean = String(text || '').replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const contIndent = ' '.repeat(Math.min(prefix.length, 6));
+  const maxFirst = Math.max(10, width - prefix.length);
+  const maxCont = Math.max(10, width - contIndent.length);
+  const words = clean.split(' ');
+  const lines = [];
+  let current = '';
+  let limit = maxFirst;
+
+  for (const word of words) {
+    if (!current) {
+      if (word.length <= limit) {
+        current = word;
+      } else {
+        let rem = word;
+        while (rem.length > limit) {
+          lines.push(rem.slice(0, limit));
+          rem = rem.slice(limit);
+          limit = maxCont;
+        }
+        current = rem;
+      }
+    } else if (current.length + 1 + word.length <= limit) {
+      current += ' ' + word;
+    } else {
+      lines.push(current);
+      limit = maxCont;
+      if (word.length <= limit) {
+        current = word;
+      } else {
+        let rem = word;
+        while (rem.length > limit) {
+          lines.push(rem.slice(0, limit));
+          rem = rem.slice(limit);
+        }
+        current = rem;
+      }
+    }
+  }
+  if (current) lines.push(current);
+
+  return lines.map((l, idx) => (idx === 0 ? prefix : contIndent) + l + '\n').join('');
 }
 
 /**
@@ -628,6 +893,41 @@ function formatPreparationTicket(json, paperWidth = 80) {
   }
   out += padLine(`Server: ${json.waiter_name || json.waiter || 'Staff'}`, `Guests: ${json.guest_count || 1}`, W);
   out += padLine(`Time: ${json.timestamp || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, `Round: #${json.fire_round || 1}`, W);
+
+  const schedNote = String(json.scheduled_notes || json.scheduled_note || '').trim();
+  if (json.is_scheduled || json.scheduled_for || json.isScheduledOrder) {
+    const dueStr = String(json.scheduled_time_display || json.scheduled_for || 'SCHEDULED').trim();
+    out += divider('*', W);
+    out += ALIGN_CENTER + BOLD_ON + '*** PRE-ORDER / SCHEDULED ***\n';
+    out += `DUE: ${dueStr.toUpperCase()}\n` + ALIGN_LEFT;
+    if (schedNote) {
+      out += wrapTicketNote('NOTE: ', schedNote, W);
+    }
+    out += BOLD_OFF;
+  }
+
+  const orderNoteCandidates = [
+    json.order_note,
+    json.order_notes,
+    json.special_instructions,
+    json.notes,
+    json.note,
+    json.comment,
+    json.comments,
+    (!json.is_scheduled && !json.scheduled_for && !json.isScheduledOrder) ? schedNote : ''
+  ];
+  const orderNoteParts = [];
+  for (const cand of orderNoteCandidates) {
+    const cleaned = sanitizeKitchenOrderNote(cand);
+    if (cleaned && !orderNoteParts.includes(cleaned)) {
+      orderNoteParts.push(cleaned);
+    }
+  }
+  const orderNoteText = orderNoteParts.join(' | ');
+  if (orderNoteText) {
+    out += divider('*', W);
+    out += BOLD_ON + wrapTicketNote('ORDER NOTE: ', orderNoteText, W) + BOLD_OFF;
+  }
 
   out += divider('-', W);
   out += BOLD_ON + padLine('QTY  ITEM', 'STATION', W) + BOLD_OFF;
@@ -710,13 +1010,16 @@ function formatPreparationTicket(json, paperWidth = 80) {
       }
     }
 
-    if (item.note || item.comment || item.notes) {
-      out += BOLD_ON + `       NOTE: ${item.note || item.comment || item.notes}\n` + BOLD_OFF;
+    const itemNoteText = String(
+      item.note || item.comment || item.notes || item.comments || item.special_instructions || item.kitchen_note || item.item_note || ''
+    ).trim();
+    if (itemNoteText) {
+      out += BOLD_ON + wrapTicketNote('   >> NOTE: ', itemNoteText, W) + BOLD_OFF;
     }
   }
 
   out += LETTER_SPACE_0 + LINE_SPACE_DEF + NORMAL + FEED + CUT;
-  return out;
+  return sanitizeEscPosText(out);
 }
 
 /**
@@ -779,7 +1082,7 @@ function formatShiftReport(json, paperWidth = 80) {
 
   out += '\n\n' + padLine('Cashier Signature', 'Manager Signature', W) + '\n';
   out += FEED + CUT;
-  return out;
+  return sanitizeEscPosText(out);
 }
 
 // ── 8. Hardware Transports ──────────────────────────────────────────────────
@@ -1053,7 +1356,7 @@ async function processPrintJob(jobPayload, source = 'cloud') {
   } else if (content.isKitchenTicket || jobPayload.job_type === 'prep_ticket' || content.type === 'kitchen_chit' || content.type === 'test_chit' || jobPayload.job_type === 'cancellation') {
     formattedData = formatPreparationTicket(content, paperWidth);
   } else if (jobPayload.rawText) {
-    formattedData = INIT + jobPayload.rawText + FEED + CUT;
+    formattedData = INIT + sanitizeEscPosText(jobPayload.rawText) + FEED + CUT;
   } else {
     formattedData = formatPreparationTicket(content, paperWidth);
   }
@@ -1223,8 +1526,12 @@ function initRealtime() {
   }
 }
 
-setInterval(pollPendingCloudJobs, config.poll_interval_ms);
-initRealtime();
+if (!DISABLE_BG) {
+  setInterval(pollPendingCloudJobs, config.poll_interval_ms);
+  initRealtime();
+} else {
+  console.log('[PrintServer] Isolated Staging Mode: Cloud polling, LocalHub, and Realtime disabled.');
+}
 
 // ── 11. Local HTTP Server & Web Dashboard ───────────────────────────────────
 const server = http.createServer(async (req, res) => {
@@ -1237,14 +1544,21 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
+  // 0. Local Store Hub Routes (/hub/*, /pos, and /new/pos/*)
+  if (req.url.startsWith('/hub/') || req.url === '/pos' || req.url.startsWith('/pos/') || req.url === '/new/pos' || req.url.startsWith('/new/pos/')) {
+    const handled = await localHub.handleRequest(req, res);
+    if (handled) return;
+  }
+
   // 1. Health & Status (Used by Admin "Test Connection" button)
   if (req.url === '/status' || req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const localIps = getLocalIpAddresses();
+    const hubCloud = localHub.getCloudStatus();
     return res.end(JSON.stringify({
       ok: true,
-      service: 'FLOW Print Server',
-      version: '2.2.0',
+      service: 'FLOW Print Server & Local Store Hub',
+      version: '2.3.0',
       printer: adminSettings.mainReceiptPrinter ? `${adminSettings.mainReceiptPrinter.name} (${adminSettings.printers.length} online)` : 'Online',
       branch: config.branch_name,
       branch_id: config.branch_id,
@@ -1254,7 +1568,12 @@ const server = http.createServer(async (req, res) => {
       ip_addresses: localIps.map(i => i.address),
       printers_count: adminSettings.printers.length,
       exchange_rate: adminSettings.exchange_rate,
-      vat_rate: adminSettings.vat_rate
+      vat_rate: adminSettings.vat_rate,
+      local_hub: {
+        enabled: Boolean(createLocalHub),
+        cloud_online: hubCloud.online,
+        pending_sync_count: localHub.getPendingSyncCount()
+      }
     }));
   }
 

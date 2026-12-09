@@ -64,8 +64,16 @@ export interface TerminalPaymentModalProps {
     scheduledOrderNote?: string;
   }) => Promise<void>;
   onPrintBill?: () => Promise<void> | void;
+  onShowDigitalReceipt?: () => void;
   customerName?: string;
   customerPhone?: string;
+  billingType?: 'personal' | 'company';
+  companyName?: string;
+  companyMof?: string;
+  companyAddress?: string;
+  onBillingTypeChange?: (next: 'personal' | 'company') => void;
+  onSelectCustomerFromModal?: (cust: CustomerData) => void;
+  onOpenCustomerModal?: () => void;
   scheduledOrderDate?: string;
   scheduledOrderTime?: string;
   scheduledOrderNote?: string;
@@ -106,11 +114,19 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   isSubmitting = false,
   customerName = "",
   customerPhone = "",
+  billingType = "personal",
+  companyName = "",
+  companyMof = "",
+  companyAddress = "",
+  onBillingTypeChange,
+  onSelectCustomerFromModal,
+  onOpenCustomerModal,
   scheduledOrderDate = "",
   scheduledOrderTime = "",
   scheduledOrderNote = "",
   onConfirmPayment,
   onPrintBill,
+  onShowDigitalReceipt,
   onHoldOrder,
   isShiftOpen = true,
   onOpenShift,
@@ -152,13 +168,22 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   const [isSearchingClients, setIsSearchingClients] = useState<boolean>(false);
   const [isDirectoryModalOpen, setIsDirectoryModalOpen] = useState<boolean>(false);
 
+  const getTodayLocalIsoDate = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+
   // Schedule & Hold state
-  const [schedDate, setSchedDate] = useState<string>(() => scheduledOrderDate || new Date().toISOString().split("T")[0]);
+  const [schedDate, setSchedDate] = useState<string>(() => scheduledOrderDate || getTodayLocalIsoDate());
   const [schedTime, setSchedTime] = useState<string>(() => scheduledOrderTime || "");
   const [schedNote, setSchedNote] = useState<string>(() => scheduledOrderNote || "");
 
   const rate = exchangeRate && exchangeRate > 0 ? exchangeRate : 90000;
-  const totalLbp = useMemo(() => Math.round(totalUsd * rate), [totalUsd, rate]);
+  const payableTotalUsd = useMemo(
+    () => Math.round((Number(totalUsd) || 0) * 100) / 100,
+    [totalUsd]
+  );
+  const totalLbp = useMemo(() => Math.round(payableTotalUsd * rate), [payableTotalUsd, rate]);
 
   // Always default to Cash USD whenever the payment modal opens — EXCEPT Staff Meal orders which are Credit Only
   useEffect(() => {
@@ -167,7 +192,21 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
     }
   }, [isOpen, isStaffMealOrder]);
 
-  // Reset tender input, client name, and schedule when modal opens or method changes
+  // Sync schedule state only when the modal opens or external schedule props change (not when picking a customer!)
+  useEffect(() => {
+    if (!isOpen) return;
+    if (isStaffMealOrder) {
+      setSchedDate(getTodayLocalIsoDate());
+      setSchedTime("");
+      setSchedNote("");
+      return;
+    }
+    setSchedDate(scheduledOrderDate || getTodayLocalIsoDate());
+    setSchedTime(scheduledOrderTime || "");
+    setSchedNote(scheduledOrderNote || "");
+  }, [isOpen, isStaffMealOrder, scheduledOrderDate, scheduledOrderTime, scheduledOrderNote]);
+
+  // Reset tender input and client name when modal opens or method/customer changes
   useEffect(() => {
     if (!isOpen) return;
     setIsAdvancePayment(false);
@@ -180,14 +219,11 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
     setCreditClientPhone(customerPhone || "");
     setClientSearchQuery("");
     setClientSearchResults([]);
-    setSchedDate(scheduledOrderDate || new Date().toISOString().split("T")[0]);
-    setSchedTime(scheduledOrderTime || "");
-    setSchedNote(scheduledOrderNote || "");
 
     setReturnedUsdInput('');
     setCashInputTarget('tender');
-    setTenderInput(selectedMethod === 'cash_usd' || selectedMethod === 'cash_lbp' ? '' : totalUsd.toFixed(2));
-  }, [isOpen, selectedMethod, totalUsd, totalLbp, customerName, customerPhone, tableCode, scheduledOrderDate, scheduledOrderTime, scheduledOrderNote, isStaffMealOrder, staffMealEmployeeName]);
+    setTenderInput(selectedMethod === 'cash_usd' || selectedMethod === 'cash_lbp' ? '' : payableTotalUsd.toFixed(2));
+  }, [isOpen, selectedMethod, payableTotalUsd, totalLbp, customerName, customerPhone, tableCode, isStaffMealOrder, staffMealEmployeeName]);
 
   // Client search handler (supports Name and Phone modes with Lebanese phone normalization)
   const handleClientSearch = async (query: string, modeOverride?: "name" | "phone") => {
@@ -316,17 +352,22 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   };
 
   const formatScheduledDisplay = (dateStr: string, timeStr: string) => {
-    if (!timeStr) return "";
+    const cleanDate = (dateStr || "").trim();
+    const cleanTime = (timeStr || "").trim();
+    if (!cleanTime && !cleanDate) return "";
     try {
-      const todayStr = new Date().toISOString().split("T")[0];
-      const isToday = dateStr === todayStr;
-      const [h, m] = timeStr.split(":").map(Number);
+      const todayStr = getTodayLocalIsoDate();
+      const isToday = cleanDate === todayStr;
+      if (!cleanTime) {
+        return isToday ? "Today" : cleanDate;
+      }
+      const [h, m] = cleanTime.split(":").map(Number);
       const dateObj = new Date();
       dateObj.setHours(h, m, 0, 0);
       const formattedTime = dateObj.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: true });
-      return isToday ? `Today at ${formattedTime}` : `${dateStr} at ${formattedTime}`;
+      return isToday ? `Today at ${formattedTime}` : `${cleanDate} at ${formattedTime}`;
     } catch {
-      return `${dateStr} ${timeStr}`;
+      return `${cleanDate} ${cleanTime}`.trim();
     }
   };
 
@@ -334,7 +375,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   const numericTender = parseFloat(tenderInput) || 0;
 
   // USD Change & Remaining
-  const diffUsd = numericTender - totalUsd;
+  const diffUsd = numericTender - payableTotalUsd;
   const isUsdCovered = diffUsd >= -0.001;
   const changeDueUsd = isUsdCovered ? Math.max(0, diffUsd) : 0;
   const changeDueLbpFromUsd = Math.round(changeDueUsd * rate);
@@ -354,15 +395,25 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
     selectedMethod === 'cash_lbp' ? 'LBP' : 'USD',
     returnedUsdInput.trim() === '' ? 0 : Number(returnedUsdInput), rate
   );
+  const hasValidScheduledClientName = (name?: string | null) => {
+    const clean = (name || "").trim();
+    if (!clean) return false;
+    return ![".", "-", "pickup customer", "direct order", "walk-in", "walk in", "guest"].includes(clean.toLowerCase());
+  };
+  const hasScheduleTarget = !isStaffMealOrder && (Boolean(schedTime.trim()) || Boolean(schedDate && schedDate > getTodayLocalIsoDate()));
+  const effectiveScheduledClientName = selectedMethod === "on_account" ? creditClientName : customerName;
+  const isScheduledOrderMissingClient = hasScheduleTarget && !isTable && !isStaffMealOrder && !hasValidScheduledClientName(effectiveScheduledClientName);
+
   // Determine if payment is valid to confirm
   const canConfirm = (() => {
     if (isSubmitting || isShiftOpen === false) return false;
+    if (isScheduledOrderMissingClient) return false;
     if (isStaffMealOrder) {
       return selectedMethod === "on_account" && creditClientName.trim().length > 0;
     }
     if (['cash_usd', 'cash_lbp'].includes(selectedMethod) && (!splitChange.valid || !Number.isFinite(Number(tenderInput)) || Number(tenderInput) < 0)) return false;
     if (selectedMethod === "on_account") return creditClientName.trim().length > 0;
-    if (totalUsd <= 0) return true;
+    if (payableTotalUsd <= 0) return true;
     if (selectedMethod === "cash_usd") return isUsdCovered;
     if (selectedMethod === "cash_lbp") return isLbpCovered;
     return true; // Card & Whish are exact
@@ -370,20 +421,20 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
 
   // Quick preset generators
   const usdPresets = useMemo(() => {
-    const list: number[] = [parseFloat(totalUsd.toFixed(2))];
-    const whole = Math.ceil(totalUsd);
+    const list: number[] = [parseFloat(payableTotalUsd.toFixed(2))];
+    const whole = Math.ceil(payableTotalUsd);
     [5, 10, 20, 50, 100].forEach((p) => {
       if (p >= whole && !list.includes(p)) list.push(p);
     });
     // Add next round 10 or 20 if total is large
     if (whole > 20) {
-      const next10 = Math.ceil(totalUsd / 10) * 10;
+      const next10 = Math.ceil(payableTotalUsd / 10) * 10;
       if (!list.includes(next10)) list.push(next10);
-      const next20 = Math.ceil(totalUsd / 20) * 20;
+      const next20 = Math.ceil(payableTotalUsd / 20) * 20;
       if (!list.includes(next20)) list.push(next20);
     }
     return Array.from(new Set(list)).sort((a, b) => a - b).slice(0, 5);
-  }, [totalUsd]);
+  }, [payableTotalUsd]);
 
   const lbpPresets = useMemo(() => {
     const list: number[] = [totalLbp];
@@ -412,8 +463,9 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   const handleConfirm = () => {
     if (!canConfirm) return;
 
+    const roundedTotalUsd = Math.round((Number(totalUsd) || 0) * 100) / 100;
     let paymentMethodLabel = "Cash";
-    let tenderedAmt = totalUsd;
+    let tenderedAmt = roundedTotalUsd;
     let tenderedCurr: "USD" | "LBP" = "USD";
     let changeAmt = 0;
     let changeCurr: "USD" | "LBP" = "USD";
@@ -432,13 +484,13 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
       changeCurr = "LBP";
     } else if (selectedMethod === "whish") {
       paymentMethodLabel = "Whish";
-      tenderedAmt = totalUsd;
+      tenderedAmt = roundedTotalUsd;
       tenderedCurr = "USD";
       changeAmt = 0;
       changeCurr = "USD";
     } else if (selectedMethod === "on_account") {
       paymentMethodLabel = "On Account";
-      tenderedAmt = totalUsd;
+      tenderedAmt = roundedTotalUsd;
       tenderedCurr = "USD";
       changeAmt = 0;
       changeCurr = "USD";
@@ -452,10 +504,10 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
       changeCurrency: changeCurr,
       customerName: selectedMethod === "on_account" ? creditClientName.trim() : (customerName || ""),
       customerPhone: selectedMethod === "on_account" ? creditClientPhone.trim() : (customerPhone || ""),
-      isAdvancePayment: isAdvancePayment,
-      scheduledOrderDate: schedTime ? schedDate : undefined,
-      scheduledOrderTime: schedTime || undefined,
-      scheduledOrderNote: schedNote || undefined
+      isAdvancePayment: isStaffMealOrder ? false : isAdvancePayment,
+      scheduledOrderDate: hasScheduleTarget ? schedDate : undefined,
+      scheduledOrderTime: hasScheduleTarget && schedTime ? schedTime : undefined,
+      scheduledOrderNote: hasScheduleTarget && schedNote ? schedNote : undefined
     });
   };
 
@@ -525,7 +577,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
       {/* FULL PAGE MAIN CONTENT: TWO-COLUMN NO-SCROLL LAYOUT */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden p-3 sm:p-4 gap-4">
         {/* PAYMENT COLUMN: TOTAL, METHOD SELECTOR, CASH TENDER & CHANGE */}
-        <div className={`${isTable ? 'w-full max-w-3xl mx-auto' : 'lg:w-1/2'} flex flex-col gap-3 h-full overflow-y-auto no-scrollbar`}>
+        <div className={`${(isTable || isStaffMealOrder) ? 'w-full max-w-3xl mx-auto' : 'lg:w-1/2'} flex flex-col gap-3 h-full overflow-y-auto no-scrollbar`}>
           {/* TOTAL DUE BANNER */}
           <div className="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-3 shadow-xs flex-shrink-0">
             <div>
@@ -541,7 +593,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
               </div>
               <div className="flex items-baseline gap-2 mt-0.5">
                 <span className="text-3xl sm:text-4xl font-black text-pos-primary">
-                  ${totalUsd.toFixed(2)}
+                  ${payableTotalUsd.toFixed(2)}
                 </span>
                 <span className="text-sm sm:text-base font-bold text-slate-700">
                   ≈ {totalLbp.toLocaleString()} LBP
@@ -561,6 +613,78 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
               </span>
             </div>
           </div>
+
+          {/* RECEIPT BILLING TARGET: PERSONAL VS COMPANY */}
+          {!isStaffMealOrder && (
+            <div className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 shadow-xs flex-shrink-0 ${
+              billingType === 'company' && companyName
+                ? 'bg-indigo-50 border-indigo-300'
+                : 'bg-white border-slate-200'
+            }`}>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                    RECEIPT FOR:
+                  </span>
+                  {billingType === 'company' && companyName ? (
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-600 text-white">
+                      🏢 COMPANY
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
+                      👤 PERSONAL
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs font-black text-slate-900 truncate mt-0.5">
+                  {billingType === 'company' && companyName
+                    ? `${companyName}${companyMof ? ` · MOF: ${companyMof}` : ''}`
+                    : (sanitizeClientName(customerName) || (isTable && tableCode ? `Table ${tableCode}` : 'Walk-in / Standard'))}
+                </div>
+                {billingType === 'company' && companyAddress && (
+                  <div className="text-[10px] text-indigo-800 truncate">{companyAddress}</div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {companyName && onBillingTypeChange && (
+                  <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => onBillingTypeChange('personal')}
+                      className={`px-2 py-1 rounded-md text-[11px] font-black transition cursor-pointer ${
+                        billingType !== 'company'
+                          ? 'bg-[#1e5c4f] text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Personal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onBillingTypeChange('company')}
+                      className={`px-2 py-1 rounded-md text-[11px] font-black transition cursor-pointer ${
+                        billingType === 'company'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Company
+                    </button>
+                  </div>
+                )}
+                {onOpenCustomerModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenCustomerModal}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black transition cursor-pointer"
+                  >
+                    {companyName || sanitizeClientName(customerName) ? 'Change Client' : '+ Client / Company'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* DISCOUNT CONTROLS */}
           <div className="p-3 rounded-xl bg-white border border-slate-200 flex-shrink-0 shadow-xs">
@@ -692,7 +816,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 </div>
                 <div className="text-xs font-black truncate">Cash USD</div>
                 <div className="text-[10px] text-slate-500 font-mono">
-                  {isStaffMealOrder ? "Disabled" : `$${totalUsd.toFixed(2)}`}
+                  {isStaffMealOrder ? "Disabled" : `$${payableTotalUsd.toFixed(2)}`}
                 </div>
               </button>
 
@@ -949,7 +1073,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                         setCashInputTarget('tender');
                         setReturnedUsdInput('0');
                         if (selectedMethod === "cash_usd") {
-                          setTenderInput(totalUsd.toFixed(2));
+                          setTenderInput(payableTotalUsd.toFixed(2));
                         } else {
                           setTenderInput(String(totalLbp));
                         }
@@ -1119,7 +1243,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 font-mono flex flex-wrap justify-between items-center gap-2 shadow-xs">
                 <span>Total Credit Receivable:</span>
                 <span className="font-extrabold text-amber-950 text-sm">
-                  ${totalUsd.toFixed(2)} USD • {totalLbp.toLocaleString()} LBP
+                  ${payableTotalUsd.toFixed(2)} USD • {totalLbp.toLocaleString()} LBP
                 </span>
               </div>
             </div>
@@ -1130,7 +1254,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 Collect Exact Whish Money Transfer
               </h4>
               <p className="text-xs text-slate-500">
-                Amount: <strong className="text-slate-900">${totalUsd.toFixed(2)}</strong> (
+                Amount: <strong className="text-slate-900">${payableTotalUsd.toFixed(2)}</strong> (
                 {totalLbp.toLocaleString()} LBP). No cash change required.
               </p>
             </div>
@@ -1138,8 +1262,8 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
           </div>
         </div>
 
-        {/* RIGHT COLUMN: SCHEDULE OR HOLD ORDER & ADVANCE PAYMENT (ONLY FOR NON-TABLE ORDERS) */}
-        {!isTable && (
+        {/* RIGHT COLUMN: SCHEDULE OR HOLD ORDER & ADVANCE PAYMENT (ONLY FOR NON-TABLE, NON-STAFF-MEAL ORDERS) */}
+        {!isTable && !isStaffMealOrder && (
           <div className="lg:w-1/2 flex flex-col gap-3 h-full overflow-y-auto no-scrollbar justify-between">
           <div className="space-y-3">
             {/* SCHEDULE OR HOLD ORDER */}
@@ -1152,10 +1276,11 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                     <p className="text-[10px] text-slate-500">Set target kitchen prep & ready time or hold in queue</p>
                   </div>
                 </div>
-                {schedTime && (
+                {hasScheduleTarget && (
                   <button
                     type="button"
                     onClick={() => {
+                      setSchedDate(getTodayLocalIsoDate());
                       setSchedTime("");
                       setSchedNote("");
                     }}
@@ -1170,8 +1295,8 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
               <div>
                 <div className="text-[11px] font-bold text-slate-700 mb-1.5 flex items-center justify-between">
                   <span>Quick Preset Ready Times:</span>
-                  {schedTime && (
-                    <span className="text-purple-300 font-mono text-[11px] font-bold">
+                  {hasScheduleTarget && (
+                    <span className="text-purple-700 font-mono text-[11px] font-bold">
                       Target: {formatScheduledDisplay(schedDate, schedTime)}
                     </span>
                   )}
@@ -1229,7 +1354,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
               </div>
 
               {/* Print Chit Preview Banner */}
-              {schedTime && (
+              {hasScheduleTarget && (
                 <div className="p-2.5 bg-purple-950/40 border border-purple-500/30 rounded-lg text-xs space-y-0.5">
                   <div className="font-bold text-purple-300 flex items-center gap-1.5 text-[11px]">
                     <span>🖨️</span>
@@ -1245,13 +1370,46 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 </div>
               )}
 
+              {/* Required Client Notice when scheduling */}
+              {hasScheduleTarget && (
+                <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                  isScheduledOrderMissingClient
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                }`}>
+                  <div className="min-w-0">
+                    <div className="font-black text-[11px]">
+                      {isScheduledOrderMissingClient
+                        ? '⚠️ Client Name Required for Scheduled Order'
+                        : `✓ Client: ${effectiveScheduledClientName.trim()}`}
+                    </div>
+                    {isScheduledOrderMissingClient && (
+                      <div className="text-[10px] text-amber-800">Select a client before placing this scheduled order.</div>
+                    )}
+                  </div>
+                  {onOpenCustomerModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenCustomerModal}
+                      className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#1e5c4f] hover:bg-[#16473D] text-white font-black text-[11px] cursor-pointer transition"
+                    >
+                      {isScheduledOrderMissingClient ? 'Select Customer' : 'Change'}
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Hold & Save to Queue Button */}
               {onHoldOrder && (
                 <div className="pt-1 flex items-center justify-end">
                   <button
                     type="button"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || isScheduledOrderMissingClient}
                     onClick={async () => {
+                      if (isScheduledOrderMissingClient) {
+                        onOpenCustomerModal?.();
+                        return;
+                      }
                       await onHoldOrder({
                         scheduledDate: schedDate,
                         scheduledTime: schedTime,
@@ -1259,8 +1417,8 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                       });
                       onClose();
                     }}
-                    className="w-full sm:w-auto px-4 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white text-xs font-black flex items-center justify-center gap-2 border border-amber-400/50 shadow-md shadow-amber-950/40 transition active:scale-95 cursor-pointer"
-                    title="Save order into the Held Orders Queue immediately without closing payment"
+                    className="w-full sm:w-auto px-4 py-2 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white text-xs font-black flex items-center justify-center gap-2 border border-amber-400/50 shadow-md shadow-amber-950/40 transition active:scale-95 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    title={isScheduledOrderMissingClient ? "Select a client name first to schedule this order" : "Save order into the Held Orders Queue immediately without closing payment"}
                   >
                     <span>⏳</span>
                     <span>Hold & Save Order to Queue (No Payment)</span>
@@ -1334,6 +1492,17 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
             <span>Print Bill (Keep Open)</span>
           </button>
         )}
+          {onShowDigitalReceipt && (
+            <button
+              type="button"
+              onClick={onShowDigitalReceipt}
+              className="py-3.5 px-4 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 bg-[#1e5c4f] hover:bg-[#174a3f] text-white border border-emerald-500/40 shadow-md cursor-pointer shrink-0"
+              title="Display unpaid bill QR code for customer loyalty check-in & redemption"
+            >
+              <span>📱</span>
+              <span>LOYALTY QR</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1390,6 +1559,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
             onSelectCustomer={(cust) => {
               setCreditClientName(sanitizeClientName(cust.customer_name));
               setCreditClientPhone(cust.customer_phone || "");
+              onSelectCustomerFromModal?.(cust);
               setIsDirectoryModalOpen(false);
             }}
             initialPhone={creditClientPhone}

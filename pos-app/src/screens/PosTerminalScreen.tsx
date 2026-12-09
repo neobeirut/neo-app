@@ -55,6 +55,7 @@ import {
   hasStaffMealItems,
   type StaffMealEmployee
 } from "../pos/services/staffMealService";
+import { DigitalReceiptPreviewModal, type DigitalReceiptOrderData } from "../pos/components/DigitalReceiptPreviewModal";
 import { ThermalReceiptPreviewModal, type ThermalReceiptData } from "../pos/components/ThermalReceiptPreviewModal";
 import { OpenItemModal, type OpenItemData } from "../pos/components/OpenItemModal";
 import { useRestaurantTheme } from "../pos/theme/useRestaurantTheme";
@@ -85,10 +86,28 @@ import {
 } from "../pos/components/PosSupervisorAuthModal";
 import { TableTransferModal } from "../pos/components/TableTransferModal";
 import { ConceptWorkspaceSwitcher } from "../pos/components/ConceptWorkspaceSwitcher";
-import FullscreenToggleButton from "../pos/components/FullscreenToggleButton";
+import { exitPosFullscreen } from "../pos/utils/fullscreenLock";
 import { usePosAutoFit } from "../pos/hooks/usePosAutoFit";
 import { posWorkspaceService, KNOWN_CONCEPT_PROFILES, type TerminalWorkspaceState } from "../pos/services/posWorkspaceService";
 import { Pos86Modal } from "../pos/components/Pos86Modal";
+import PosProductDetailsModal from "../pos/components/PosProductDetailsModal";
+import NewAppOrderNotificationModal from "../pos/components/NewAppOrderNotificationModal";
+import { useLongPress } from "../pos/hooks/useLongPress";
+import { useIncomingAppOrderAlert } from "../pos/hooks/useIncomingAppOrderAlert";
+import { useIncomingCallAlert, type IncomingCallEvent } from "../pos/hooks/useIncomingCallAlert";
+import { IncomingCallPopup, type IncomingCallOrderSelection } from "../pos/components/IncomingCallPopup";
+import { Customer360Drawer, type Customer360OrderStartPayload, type RepeatOrderResult } from "../pos/components/Customer360Drawer";
+import type { Customer360Address, Customer360Order } from "../pos/services/customer360Service";
+import { CustomerRequestsModal } from "../pos/components/CustomerRequestsModal";
+import { DailyDeadlineReminderModal } from "../pos/components/DailyDeadlineReminderModal";
+import {
+  listCustomerRequests,
+  loadDuePreOrders,
+  isRequestDueOrOverdue,
+  type CustomerRequest,
+  type DuePreOrder,
+} from "../pos/services/customerRequestsService";
+import { businessDay } from "../pos/services/preparingOrders";
 
 interface PosTerminalScreenProps {
   user?: any;
@@ -96,7 +115,7 @@ interface PosTerminalScreenProps {
 }
 
 import { COMMERCE_API_BASE, DRIVER_DISPATCH_API_BASE, HAS_COMMERCE_API } from "../pos/config";
-import { fetchPosCatalog, resolveEffectivePosPrice, resolveEffectivePosImage } from "../pos/services/posCatalogService";
+import { fetchPosCatalog, resolveEffectivePosPrice, resolveEffectivePosImage, type PosProduct } from "../pos/services/posCatalogService";
 import { fetchPosScreens, savePosScreens, TILE_COLORS, calculateDynamicGrid, getGridButtonDensity } from "../pos/services/posScreenService";
 import type { PosScreen, PosScreenButton } from "../pos/types/posScreen";
 import {
@@ -355,6 +374,13 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
   const [customerSearchTab, setCustomerSearchTab] = useState<'phone' | 'name'>('phone');
   const [isCustomerSearchOpen, setIsCustomerSearchOpen] = useState(false);
 
+  // Customer Requests & Daily Deadline Reminder State
+  const [customerRequests, setCustomerRequests] = useState<CustomerRequest[]>([]);
+  const [customerRequestsLoading, setCustomerRequestsLoading] = useState(false);
+  const [customerRequestsTableMissing, setCustomerRequestsTableMissing] = useState(false);
+  const [duePreOrders, setDuePreOrders] = useState<DuePreOrder[]>([]);
+  const [isRequestsModalOpen, setIsRequestsModalOpen] = useState(false);
+  const [isDailyReminderOpen, setIsDailyReminderOpen] = useState(false);
   // Admin & Role helper (evaluate strictly against activeCashier when unlocked via PIN, never leak device owner flags onto a waiter)
   const effectivePosStaff = activeCashier || user;
   const currentUserRole = (effectivePosStaff?.role || '').toLowerCase();
@@ -406,6 +432,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setTicketItems(preservedItems);
     setWorkspaceState(newState);
     setHasPromptedShiftClosed(false);
+    if (prevConceptId !== nextConceptId) {
+      setCustomer360State({ isOpen: false, callEvent: null, phone: null, customerId: null });
+    }
 
     try {
       const data = await fetchPosCatalog(currentRestaurantId, currentBranchId || commerceBranchLink?.flow_branch_id, newState.activeConcept.id);
@@ -1195,11 +1224,27 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
   // Order States
   const [selectedChannel, setSelectedChannel] = useState(null); // Toters, WhatsApp, NokNok, App, In-Store
+  const [previewProduct, setPreviewProduct] = useState<{ product: PosProduct; isUnavailable: boolean } | null>(null);
+  const productLongPress = useLongPress<{ product: PosProduct; isUnavailable: boolean }>({
+    onLongPress: (entry) => setPreviewProduct(entry),
+    delay: 450,
+  });
   const [orderType, setOrderType] = useState("pickup"); // pickup, delivery, dine_in
   const [isOrderSetupOpen, setIsOrderSetupOpen] = useState(false);
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
+  const [billingType, setBillingType] = useState<'personal' | 'company'>('personal');
+  const [customerCompanyName, setCustomerCompanyName] = useState("");
+  const [customerCompanyMof, setCustomerCompanyMof] = useState("");
+  const [customerCompanyAddress, setCustomerCompanyAddress] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState("");
+
+  const resetCustomerCompanyBilling = () => {
+    setBillingType('personal');
+    setCustomerCompanyName("");
+    setCustomerCompanyMof("");
+    setCustomerCompanyAddress("");
+  };
   const [deliveryFee, setDeliveryFee] = useState(0);
   const [marketplaceOrderRef, setMarketplaceOrderRef] = useState("");
 
@@ -1354,11 +1399,30 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
   const isFireActive = currentTableHolds > 0 && currentTableFires < currentTableHolds;
   const remainingFires = Math.max(0, currentTableHolds - currentTableFires);
 
+  const getTodayLocalIsoDate = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const isScheduleSpecified = (dateStr?: string | null, timeStr?: string | null) => {
+    const cleanTime = (timeStr || "").trim();
+    if (cleanTime) return true;
+    const cleanDate = (dateStr || "").trim();
+    if (!cleanDate) return false;
+    return cleanDate > getTodayLocalIsoDate();
+  };
+
   // Sell Mode: Scheduled Order Popup state
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
-  const [scheduledOrderDate, setScheduledOrderDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [scheduledOrderDate, setScheduledOrderDate] = useState<string>(() => getTodayLocalIsoDate());
   const [scheduledOrderTime, setScheduledOrderTime] = useState<string>("");
   const [scheduledOrderNote, setScheduledOrderNote] = useState<string>("");
+
+  const resetScheduledOrderState = () => {
+    setScheduledOrderDate(getTodayLocalIsoDate());
+    setScheduledOrderTime("");
+    setScheduledOrderNote("");
+  };
 
   const applyQuickSchedule = (mins: number) => {
     const d = new Date(Date.now() + mins * 60000);
@@ -1372,17 +1436,22 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
   };
 
   const formatScheduledTimeDisplay = (dateStr: string, timeStr: string) => {
-    if (!timeStr) return "";
+    const cleanDate = (dateStr || "").trim();
+    const cleanTime = (timeStr || "").trim();
+    if (!cleanTime && !cleanDate) return "";
     try {
-      const todayStr = new Date().toISOString().split('T')[0];
-      const isToday = dateStr === todayStr;
-      const [h, m] = timeStr.split(':').map(Number);
+      const todayStr = getTodayLocalIsoDate();
+      const isToday = cleanDate === todayStr;
+      if (!cleanTime) {
+        return isToday ? "Today" : cleanDate;
+      }
+      const [h, m] = cleanTime.split(':').map(Number);
       const dateObj = new Date();
       dateObj.setHours(h, m, 0, 0);
       const timeFormatted = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      return isToday ? `Today at ${timeFormatted}` : `${dateStr} at ${timeFormatted}`;
+      return isToday ? `Today at ${timeFormatted}` : `${cleanDate} at ${timeFormatted}`;
     } catch {
-      return `${dateStr} ${timeStr}`;
+      return `${cleanDate} ${cleanTime}`.trim();
     }
   };
 
@@ -1413,6 +1482,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
   const [printError, setPrintError] = useState<string | null>(null);
   const [lastPrintedOrder, setLastPrintedOrder] = useState<any | null>(null);
   const [isTerminalPaymentModalOpen, setIsTerminalPaymentModalOpen] = useState(false);
+  const [digitalReceiptOrder, setDigitalReceiptOrder] = useState<DigitalReceiptOrderData | null>(null);
+  const [postPaymentReceiptBanner, setPostPaymentReceiptBanner] = useState<DigitalReceiptOrderData | null>(null);
   const [activeOrderForTerminalPayment, setActiveOrderForTerminalPayment] = useState<any | null>(null); // 'held', 'incoming', 'payment', 'customization', 'void_item', 'receipt', 'settings'
 
   // Notification tracking refs
@@ -1578,6 +1649,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       if (onExit) {
         onExit();
       } else {
+        await exitPosFullscreen();
         window.location.hash = '#/';
         window.location.reload();
       }
@@ -2118,6 +2190,11 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     }
     if (c.customer_phone) setCustomerPhone(c.customer_phone);
     if (c.delivery_address) setDeliveryAddress(c.delivery_address);
+    const compName = (c.company_name || "").trim();
+    setCustomerCompanyName(compName);
+    setCustomerCompanyMof((c.company_mof || "").trim());
+    setCustomerCompanyAddress((c.company_address || "").trim());
+    setBillingType(c.billing_type === 'company' && compName ? 'company' : 'personal');
     if (c.whatsapp_location) {
       setDetectedWaLocation(c.whatsapp_location);
       if (c.whatsapp_location.deliveryFee !== undefined) {
@@ -2257,6 +2334,267 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
   };
 
   const [preparingOrderCount, setPreparingOrderCount] = useState<number | null>(null);
+  const {
+    currentAlert: incomingAppOrderAlert,
+    pendingCount: incomingAppOrderCount,
+    dismissCurrent: dismissIncomingAppOrderAlert,
+    dismissAll: dismissAllIncomingAppOrderAlerts,
+  } = useIncomingAppOrderAlert({
+    restaurantId: currentRestaurantId,
+    branchId: currentBranchId,
+    flowBranchId: commerceBranchLink?.flow_branch_id,
+    enabled: Boolean(currentRestaurantId),
+  });
+
+  // FLOW Connect Phase 2: Non-blocking incoming Phone / WhatsApp call identification
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [selectedCustomerAddressId, setSelectedCustomerAddressId] = useState<string | null>(null);
+  const [customer360State, setCustomer360State] = useState<{
+    isOpen: boolean;
+    callEvent: IncomingCallEvent | null;
+    phone: string | null;
+    customerId: string | null;
+  }>({
+    isOpen: false,
+    callEvent: null,
+    phone: null,
+    customerId: null,
+  });
+
+  const {
+    currentCall: incomingCallAlert,
+    pendingCount: incomingCallCount,
+    dismissCurrent: dismissIncomingCallAlert,
+    markOrderStarted: markIncomingCallOrderStarted,
+    createCustomerExplicit: createCustomerFromIncomingCall,
+    linkOrderToCustomer: linkPosOrderToCustomer,
+  } = useIncomingCallAlert({
+    branchId: commerceBranchLink?.flow_branch_id || currentBranchId,
+    terminalId: persistentTerminalId,
+    activeConceptId: workspaceState.activeConcept.id,
+    userId: activeCashier?.id || user?.id || null,
+    enabled: Boolean(currentRestaurantId && persistentTerminalId && workspaceState.activeConcept.id),
+  });
+
+  const applyIncomingCallToOrder = async (selection: IncomingCallOrderSelection) => {
+    try {
+      // Switch concept workspace cleanly if cashier chose a different authorized concept
+      // (handleWorkspaceChanged automatically preserves any active draft cart per concept)
+      if (selection.conceptId && selection.conceptId !== workspaceState.activeConcept.id) {
+        const switchRes = await posWorkspaceService.switchConceptWorkspace(
+          selection.conceptId,
+          activeCashier || user
+        );
+        if (switchRes?.success && switchRes.state) {
+          handleWorkspaceChanged(switchRes.state);
+        }
+      }
+
+      // Select appropriate order channel (WhatsApp vs Phone) and prefill customer details
+      const isWhatsAppSource =
+        selection.callSource === 'WHATSAPP' || selection.callSource === 'WHATSAPP_BUSINESS';
+      handleSelectChannelSource(isWhatsAppSource ? 'WhatsApp' : 'POS');
+      setOrderType(selection.deliveryAddress ? 'delivery' : 'pickup');
+      setCustomerName(selection.customerName || '');
+      setCustomerPhone(selection.customerPhone || '');
+      if (selection.deliveryAddress) {
+        setDeliveryAddress(selection.deliveryAddress);
+      }
+      setSelectedCustomerId(selection.customerId);
+      setSelectedCustomerAddressId(selection.addressId);
+      setPosActiveView('sell');
+      markIncomingCallOrderStarted(selection.callEvent.id);
+    } catch (err) {
+      console.warn('[FLOW Connect] Failed to prepare order from incoming call:', err);
+    }
+  };
+
+  // FLOW Connect + FLOW Loyalty: Customer 360° Profile Quick Order / Add / Repeat Handlers
+  const isCartOwnedByDifferentOrder = (targetCustomerId?: string | null, targetPhone?: string | null): boolean => {
+    if (ticketItems.length === 0) return false;
+    if (activeTableContext) return true;
+    const norm = (p?: string | null) => String(p || '').replace(/\D/g, '').replace(/^9610?/, '').replace(/^0/, '');
+    const curPhone = norm(customerPhone);
+    const tgtPhone = norm(targetPhone);
+    const sameId = Boolean(selectedCustomerId && targetCustomerId && selectedCustomerId === targetCustomerId);
+    const samePhone = Boolean(curPhone && tgtPhone && curPhone === tgtPhone);
+    return !(sameId || samePhone);
+  };
+
+  const applyCustomer360OrderContext = async (payload: Customer360OrderStartPayload, requireEmptyCart = false) => {
+    try {
+      if (requireEmptyCart && ticketItems.length > 0) {
+        return;
+      }
+      if (isCartOwnedByDifferentOrder(payload.customerId, payload.customerPhone)) {
+        return;
+      }
+      if (payload.conceptId && payload.conceptId !== workspaceState.activeConcept.id) {
+        const switchRes = await posWorkspaceService.switchConceptWorkspace(
+          payload.conceptId,
+          activeCashier || user
+        );
+        if (switchRes?.success && switchRes.state) {
+          handleWorkspaceChanged(switchRes.state);
+        }
+      }
+      if (payload.callSource) {
+        const isWa = payload.callSource === 'WHATSAPP' || payload.callSource === 'WHATSAPP_BUSINESS';
+        handleSelectChannelSource(isWa ? 'WhatsApp' : 'POS');
+      }
+      setOrderType(payload.orderType === 'delivery' ? 'delivery' : 'pickup');
+      if (payload.customerName) setCustomerName(payload.customerName);
+      if (payload.customerPhone) setCustomerPhone(payload.customerPhone);
+      if (payload.orderType === 'delivery' && payload.deliveryAddress) {
+        setDeliveryAddress(payload.deliveryAddress);
+      } else if (payload.orderType === 'pickup') {
+        setDeliveryAddress('');
+      }
+      setSelectedCustomerId(payload.customerId || null);
+      setSelectedCustomerAddressId(payload.addressId || null);
+      setPosActiveView('sell');
+      if (payload.callEventId) {
+        markIncomingCallOrderStarted(payload.callEventId);
+      }
+    } catch (err) {
+      console.warn('[Customer 360] Failed to apply order context:', err);
+    }
+  };
+
+  const handleSelectAddressFrom360 = (
+    address: Customer360Address,
+    customer: { customerId: string | null; customerName: string; customerPhone: string }
+  ) => {
+    if (isCartOwnedByDifferentOrder(customer.customerId, customer.customerPhone)) {
+      return;
+    }
+    setOrderType('delivery');
+    setDeliveryAddress(address.display_address);
+    setSelectedCustomerAddressId(address.id);
+    if (customer.customerId) setSelectedCustomerId(customer.customerId);
+    if (customer.customerName) setCustomerName(customer.customerName);
+    if (customer.customerPhone) setCustomerPhone(customer.customerPhone);
+  };
+
+  const handleAddProductFrom360 = (product: PosProduct, ctx: Customer360OrderStartPayload) => {
+    if (isCartOwnedByDifferentOrder(ctx.customerId, ctx.customerPhone)) {
+      return;
+    }
+    void applyCustomer360OrderContext(ctx, false);
+    handleQuickAddProduct(product);
+  };
+
+  const handleRepeatOrderFrom360 = (
+    order: Customer360Order,
+    ctx: Customer360OrderStartPayload
+  ): RepeatOrderResult => {
+    if (isCartOwnedByDifferentOrder(ctx.customerId, ctx.customerPhone)) {
+      return {
+        addedCount: 0,
+        blockedReason: 'Active cart belongs to another order. Hold, settle, or clear the current cart first.',
+        skippedUnavailable: [],
+        priceChanges: [],
+        removedCustomizations: [],
+      };
+    }
+
+    void applyCustomer360OrderContext(ctx, false);
+    // Repeat Order safety: NEVER reuse previous discounts, payments, or loyalty authorizations
+    setSelectedDiscountRule(null);
+    setDiscountType("none");
+
+    const liveById = new Map<string, any>();
+    for (const p of products as any[]) {
+      liveById.set(String(p.id), p);
+      if (p.master_product_id != null) liveById.set(String(p.master_product_id), p);
+    }
+
+    const newCartItems: any[] = [];
+    const skippedUnavailable: string[] = [];
+    const priceChanges: Array<{ productName: string; oldPrice: number; newPrice: number }> = [];
+    const removedCustomizations: Array<{ productName: string; removed: string[] }> = [];
+
+    for (const histItem of order.items || []) {
+      const liveProd = liveById.get(String(histItem.product_id));
+      const isUnavail =
+        !liveProd ||
+        liveProd.is_active === false ||
+        ['deleted', 'archived', 'unavailable', 'unavailable today', 'out_of_stock'].includes(
+          String(liveProd.status || '').toLowerCase()
+        ) ||
+        isProduct86d(liveProd.id);
+
+      if (isUnavail) {
+        skippedUnavailable.push(histItem.product_name || 'Item');
+        continue;
+      }
+
+      // Keep only customizations that are still valid and not 86'd; report any invalid/removed ones
+      const liveCustNames = new Set(
+        (liveProd.customizations || []).map((c: any) => String(c.name || c.ingredient || '').toLowerCase())
+      );
+      const validCustomizations: Array<{ name: string; price: number }> = [];
+      const invalidNames: string[] = [];
+
+      for (const c of histItem.customizations || []) {
+        const nm = String(c?.name || '').trim();
+        if (!nm) continue;
+        const nmLower = nm.toLowerCase();
+        const existsInLive = liveCustNames.size === 0 || liveCustNames.has(nmLower);
+        const is86 = isCustomization86d(c.id || nm);
+        if (existsInLive && !is86) {
+          validCustomizations.push({ name: nm, price: Number(c.price || 0) });
+        } else {
+          invalidNames.push(nm);
+        }
+      }
+
+      if (invalidNames.length > 0) {
+        removedCustomizations.push({ productName: liveProd.name, removed: invalidNames });
+      }
+
+      const custDelta = validCustomizations.reduce((s: number, c: any) => s + Number(c.price || 0), 0);
+      const effectiveBasePrice = resolveEffectivePosPrice(liveProd, selectedChannel);
+      const finalUnitPrice = Number(effectiveBasePrice || 0) + custDelta;
+      const oldUnitPrice = Number(histItem.unit_price_usd || 0);
+      if (oldUnitPrice > 0 && Math.abs(finalUnitPrice - oldUnitPrice) >= 0.01) {
+        priceChanges.push({
+          productName: liveProd.name,
+          oldPrice: oldUnitPrice,
+          newPrice: finalUnitPrice,
+        });
+      }
+
+      const newLineId =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : 'line-' + Date.now() + '-' + Math.random().toString(36).substring(2, 8);
+
+      newCartItems.push({
+        line_item_id: newLineId,
+        product_id: liveProd.id,
+        name: liveProd.name,
+        base_price: effectiveBasePrice,
+        unit_price: finalUnitPrice,
+        qty: Math.max(1, Number(histItem.quantity || 1)),
+        selectedCustomizations: validCustomizations,
+        note: histItem.comment || '',
+        isOrdered: false,
+        item_added_by: activeCashier?.name || user?.name || 'Cashier',
+        item_added_by_id: activeCashier?.id || user?.id || null,
+      });
+    }
+
+    if (newCartItems.length > 0) {
+      setTicketItems((prev: any[]) => [...prev, ...newCartItems]);
+    }
+    return {
+      addedCount: newCartItems.length,
+      skippedUnavailable,
+      priceChanges,
+      removedCustomizations,
+    };
+  };
   useEffect(() => {
     let cancelled = false;
     setPreparingOrderCount(null);
@@ -2295,6 +2633,72 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       window.removeEventListener('flow:table_settled', refresh);
     };
   }, [currentRestaurantId, currentBranchId, commerceBranchLink?.flow_branch_id, commerceBranchLink?.external_branch_id, inventoryRevision, workspaceState.activeConcept.id]);
+
+  // Customer Requests & Daily Pre-Order Reminder sync
+  const refreshCustomerRequestsAndReminders = async () => {
+    if (!currentRestaurantId) return;
+    setCustomerRequestsLoading(true);
+    try {
+      const today = businessDay();
+      const [reqRes, preOrders] = await Promise.all([
+        listCustomerRequests({
+          restaurantId: currentRestaurantId,
+          conceptId: workspaceState.activeConcept.id,
+          branchId: currentBranchId || commerceBranchLink?.flow_branch_id,
+        }),
+        loadDuePreOrders({
+          restaurantId: currentRestaurantId,
+          branchId: currentBranchId || commerceBranchLink?.flow_branch_id,
+          externalBranchId: commerceBranchLink?.external_branch_id,
+          conceptId: workspaceState.activeConcept.id,
+          today,
+        }),
+      ]);
+
+      setCustomerRequests(reqRes.data);
+      setCustomerRequestsTableMissing(Boolean(reqRes.tableMissing));
+      setDuePreOrders(preOrders);
+    } catch (err) {
+      console.warn('[POS Requests] Failed to load customer requests / pre-orders:', err);
+    } finally {
+      setCustomerRequestsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!currentRestaurantId) return;
+    void refreshCustomerRequestsAndReminders();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void refreshCustomerRequestsAndReminders();
+    }, 60000);
+    const onOrderEvent = () => {
+      void refreshCustomerRequestsAndReminders();
+    };
+    window.addEventListener('flow:order_settled', onOrderEvent);
+    window.addEventListener('flow:order_created', onOrderEvent);
+    window.addEventListener('flow:order_cancelled', onOrderEvent);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('flow:order_settled', onOrderEvent);
+      window.removeEventListener('flow:order_created', onOrderEvent);
+      window.removeEventListener('flow:order_cancelled', onOrderEvent);
+    };
+  }, [
+    currentRestaurantId,
+    currentBranchId,
+    commerceBranchLink?.flow_branch_id,
+    commerceBranchLink?.external_branch_id,
+    workspaceState.activeConcept.id,
+    activeCashier?.id,
+  ]);
+
+  const dueCustomerRequests = useMemo(() => {
+    const today = businessDay();
+    return customerRequests.filter((r) => isRequestDueOrOverdue(r, today));
+  }, [customerRequests]);
+
+  const totalDueRemindersCount = dueCustomerRequests.length + duePreOrders.length;
 
   const fetchOrdersQueue = async () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -2542,6 +2946,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setCustomerName(rawCustName === "." || rawCustName === "-" ? "" : rawCustName);
     setCustomerPhone(o.customer_phone || "");
     setDeliveryAddress(o.delivery_address || "");
+    setCustomerCompanyName(o.company_name || "");
+    setCustomerCompanyMof(o.company_mof || "");
+    setCustomerCompanyAddress(o.company_address || "");
+    setBillingType(o.billing_type === 'company' && o.company_name ? 'company' : 'personal');
 
     // 1. Automatically turn origin / channel to WhatsApp (or the order's specific channel)
     const channelRaw = o.order_source || defaultChannel;
@@ -2636,18 +3044,23 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
     if (isSched) {
       const schedStr = o.scheduled_for || o.scheduled_date || "";
+      const displayStr = String(o.scheduled_time_display || "").trim();
+      const isDateOnlyDisplay = /^\d{4}-\d{2}-\d{2}$/.test(displayStr);
       if (schedStr) {
         const parts = String(schedStr).split(/[\sT]+/);
         if (parts[0]) setScheduledOrderDate(parts[0]);
-        if (parts[1]) setScheduledOrderTime(parts[1].slice(0, 5));
+        const rawTimePart = parts[1] ? parts[1].slice(0, 5) : "";
+        setScheduledOrderTime((rawTimePart && !(isDateOnlyDisplay && rawTimePart === "00:00")) ? rawTimePart : "");
+      } else {
+        setScheduledOrderDate(getTodayLocalIsoDate());
+        setScheduledOrderTime("");
       }
       if (o.scheduled_time) {
         setScheduledOrderTime(String(o.scheduled_time).slice(0, 5));
       }
       setScheduledOrderNote(o.scheduled_notes || o.scheduled_note || "");
     } else {
-      setScheduledOrderTime("");
-      setScheduledOrderNote("");
+      resetScheduledOrderState();
     }
 
     setActiveTabModal(null);
@@ -3651,6 +4064,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setCustomerName("");
     setCustomerPhone("");
     setDeliveryAddress("");
+    resetCustomerCompanyBilling();
+    setSelectedCustomerId(null);
+    setSelectedCustomerAddressId(null);
     setSelectedChannel(null);
     setOrderType("pickup");
     setDiscountType("none");
@@ -3658,6 +4074,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setDiscountValInput(10);
     setDiscountIsPercent(true);
     setDeliveryFee(0);
+    resetScheduledOrderState();
     setValidationError("");
     setDetectedWaLocation(null);
     setCustomerSearchResults([]);
@@ -3665,6 +4082,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setEditingItemIndex(null);
     setSelectedCustomizations([]);
     setItemNote("");
+    resetScheduledOrderState();
     handleResetToMainMenu();
     setIsFeaturesModalOpen(false);
     if (wasTable) { setPosActiveView('tables'); refreshFloorTables().catch(() => {}); }
@@ -3751,6 +4169,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
             setTicketItems([]);
             setEditingOrderId(null);
             setEditingOrderVersion(null);
+            resetScheduledOrderState();
           }
         });
       };
@@ -3792,6 +4211,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setCustomerName("");
     setCustomerPhone("");
     setDeliveryAddress("");
+    resetCustomerCompanyBilling();
+    setSelectedCustomerId(null);
+    setSelectedCustomerAddressId(null);
     setSelectedChannel(null);
     setOrderType("pickup");
     setDiscountType("none");
@@ -3799,6 +4221,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setDiscountValInput(10);
     setDiscountIsPercent(true);
     setDeliveryFee(0);
+    resetScheduledOrderState();
     setValidationError("");
     setDetectedWaLocation(null);
     setCustomerSearchResults([]);
@@ -3806,6 +4229,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setEditingItemIndex(null);
     setSelectedCustomizations([]);
     setItemNote("");
+    resetScheduledOrderState();
     handleResetToMainMenu();
   };
 
@@ -3830,15 +4254,17 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     return 0;
   })();
 
-  const discountAmount = calculatedDiscount;
+  const discountAmount = Math.round(calculatedDiscount * 100) / 100;
 
   // VAT calculation: applied to taxable net sales when VAT Subscribed (Yes/No) is Yes
   const taxableBase = Math.max(0, subtotal - discountAmount);
   const vatAmount = isVatSubscribed ? Number((taxableBase * (vatRate / 100)).toFixed(2)) : 0;
-  const total = Math.max(
-    0,
-    subtotal + (orderType === "delivery" ? (Number(deliveryFee) || 0) : 0) - discountAmount + vatAmount
-  );
+  const total = Math.round(
+    Math.max(
+      0,
+      subtotal + (orderType === "delivery" ? (Number(deliveryFee) || 0) : 0) - discountAmount + vatAmount
+    ) * 100
+  ) / 100;
 
   const discountLabel = (() => {
     if (selectedDiscountRule) {
@@ -4021,6 +4447,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         footer_message: localStorage.getItem('flow_pos_receipt_footer') || "Thank you for dining with us! Come back soon.",
         order_source: "Dine In",
         order_type: "dine_in",
+        billing_type: (ord?.billing_type === 'company' && ord?.company_name) ? 'company' : 'personal',
+        company_name: (ord?.billing_type === 'company' && ord?.company_name) ? ord.company_name : undefined,
+        company_mof: (ord?.billing_type === 'company' && ord?.company_name) ? (ord.company_mof || undefined) : undefined,
+        company_address: (ord?.billing_type === 'company' && ord?.company_name) ? (ord.company_address || undefined) : undefined,
         items: parsedItems,
         subtotal_amount: parseFloat(ord?.subtotal_amount || computedSubtotal || subtotal || 0),
         delivery_fee: parseFloat(ord?.delivery_fee || ord?.deliveryFee || 0),
@@ -4100,6 +4530,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         customer_name: isDineInBill ? `Table ${tableCode}` : (customerName || ""),
         customer_phone: !isDineInBill ? (customerPhone || "") : "",
         delivery_address: !isDineInBill ? (deliveryAddress || "") : "",
+        billing_type: billingType === 'company' && customerCompanyName.trim() ? 'company' : 'personal',
+        company_name: billingType === 'company' && customerCompanyName.trim() ? customerCompanyName.trim() : undefined,
+        company_mof: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyMof.trim() || undefined) : undefined,
+        company_address: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyAddress.trim() || undefined) : undefined,
         items: ticketItems.map((it: any) => {
           const allCusts = it.selectedCustomizations || [];
           // On customer guest check / bill, strictly omit zero-value modifiers (choices, removals, free add-ons)
@@ -4435,6 +4869,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setCustomerName("");
     setCustomerPhone("");
     setDeliveryAddress("");
+    resetCustomerCompanyBilling();
+    setSelectedCustomerId(null);
+    setSelectedCustomerAddressId(null);
     setSelectedChannel(null);
     setOrderType("pickup");
     setDiscountType("none");
@@ -4442,6 +4879,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setDiscountValInput(10);
     setDiscountIsPercent(true);
     setDeliveryFee(0);
+    resetScheduledOrderState();
     setValidationError("");
     handleResetToMainMenu();
     setPosActiveView('sell');
@@ -4548,7 +4986,13 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
             table_label: orderData.table_label || orderData.table_code || undefined,
             customer_name: orderData.customer_name || undefined,
             service_type: orderData.service_type || orderData.order_type || (orderData.table_code || orderData.table_label ? 'dine_in' : 'takeout'),
-            waiter_name: orderData.server || activeCashier?.name || user?.name || 'Staff'
+            waiter_name: orderData.server || activeCashier?.name || user?.name || 'Staff',
+            is_scheduled: Boolean(orderData.is_scheduled || orderData.isScheduledOrder || orderData.scheduled_for),
+            scheduled_for: orderData.scheduled_for || undefined,
+            scheduled_time_display: orderData.scheduled_time_display || undefined,
+            scheduled_notes: orderData.scheduled_notes || orderData.scheduled_note || undefined,
+            special_instructions: orderData.special_instructions || undefined,
+            order_note: orderData.order_note || orderData.notes || orderData.note || orderData.comment || undefined
           },
           items: orderData.items,
           branchId: effBranchId || undefined,
@@ -4584,7 +5028,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     }
     const effectiveName = overrideCustomerName !== undefined ? overrideCustomerName : customerName;
     const isPickup = orderType === "pickup" || (selectedChannel || "").toLowerCase().includes("pick");
-    const isDineIn = Boolean(activeTableContext);
+    const isDineIn = Boolean(activeTableContext) || orderType === "dine_in";
     const isPosWalkin = orderType === "takeout" || !selectedChannel || selectedChannel === "POS" || selectedChannel === "Store";
     if (!allowDefaultCustomer && !isPickup && !isDineIn && !isPosWalkin && (!effectiveName || !effectiveName.trim())) {
       setValidationError("⚠️ Customer name is required for delivery orders");
@@ -4592,6 +5036,12 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     }
     setValidationError("");
     return true;
+  };
+
+  const hasValidScheduledClientName = (name?: string | null) => {
+    const clean = (name || "").trim();
+    if (!clean) return false;
+    return ![".", "-", "pickup customer", "direct order", "walk-in", "walk in", "guest"].includes(clean.toLowerCase());
   };
 
   const handleHoldOrder = async (scheduleOverrides?: { scheduledDate?: string; scheduledTime?: string; scheduledNote?: string }) => {
@@ -4618,10 +5068,22 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         changeAmount: 0,
         changeCurrency: "USD",
         customerName: selectedStaffMealEmployee.name,
+        scheduledOrderDate: "",
+        scheduledOrderTime: "",
+        scheduledOrderNote: "",
       });
       return;
     }
     if (!validateOrder()) return;
+    const incomingScheduledDate = scheduleOverrides?.scheduledDate !== undefined ? scheduleOverrides.scheduledDate : scheduledOrderDate;
+    const incomingScheduledTime = scheduleOverrides?.scheduledTime !== undefined ? scheduleOverrides.scheduledTime : scheduledOrderTime;
+    const incomingIsScheduled = !activeTableContext && isScheduleSpecified(incomingScheduledDate, incomingScheduledTime);
+    if (incomingIsScheduled && !activeTableContext && !hasValidScheduledClientName(customerName)) {
+      setValidationError("⚠️ Please select a client name before placing a scheduled order.");
+      setCustomerSearchTab("name");
+      setIsCustomerSearchOpen(true);
+      return;
+    }
     if (isOverdueShift && !editingOrderId && !activeTableContext?.orderId) { setIsOverdueModalOpen(true); return; }
     if (!isShiftOpen) {
       alert("⚠️ A FLOW shift cash session must be open before holding orders or accepting payments.");
@@ -4639,6 +5101,13 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       const effScheduledTime = scheduleOverrides?.scheduledTime !== undefined ? scheduleOverrides.scheduledTime : scheduledOrderTime;
       const effScheduledDate = scheduleOverrides?.scheduledDate !== undefined ? scheduleOverrides.scheduledDate : scheduledOrderDate;
       const effScheduledNote = scheduleOverrides?.scheduledNote !== undefined ? scheduleOverrides.scheduledNote : scheduledOrderNote;
+      const effIsScheduled = !activeTableContext && isScheduleSpecified(effScheduledDate, effScheduledTime);
+      const effScheduledFor = effIsScheduled
+        ? (effScheduledTime ? `${effScheduledDate} ${effScheduledTime}` : effScheduledDate)
+        : undefined;
+      const effScheduledDisplay = effIsScheduled
+        ? formatScheduledTimeDisplay(effScheduledDate, effScheduledTime)
+        : undefined;
 
       const isDineIn = Boolean(activeTableContext);
       const isPickup = orderType === "pickup" || (selectedChannel || "").toLowerCase().includes("pick");
@@ -4667,6 +5136,11 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         payment_status: "pending",
         customerName: resolvedCustomerName,
         customerPhone,
+        customer_id: (!isDineIn && customerPhone && customerPhone.trim() && selectedCustomerId) ? selectedCustomerId : undefined,
+        billing_type: billingType === 'company' && customerCompanyName.trim() ? 'company' : 'personal',
+        company_name: billingType === 'company' && customerCompanyName.trim() ? customerCompanyName.trim() : undefined,
+        company_mof: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyMof.trim() || undefined) : undefined,
+        company_address: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyAddress.trim() || undefined) : undefined,
         deliveryAddress,
         status: isDineIn ? "held" : "preparing",
         subtotal,
@@ -4677,9 +5151,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         vat_rate: isVatSubscribed ? vatRate : 0,
         vat_amount: vatAmount,
         total,
-        is_scheduled: Boolean(effScheduledTime),
-        scheduled_for: effScheduledTime ? `${effScheduledDate} ${effScheduledTime}` : undefined,
-        scheduled_time_display: effScheduledTime ? formatScheduledTimeDisplay(effScheduledDate, effScheduledTime) : undefined,
+        is_scheduled: effIsScheduled,
+        scheduled_for: effScheduledFor,
+        scheduled_time_display: effScheduledDisplay,
         scheduled_note: effScheduledNote || undefined,
         scheduled_notes: effScheduledNote || undefined,
         items: ticketItems.map((item) => ({
@@ -4727,20 +5201,24 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         const syncRes = await executeHoldSyncNow(syncPayload);
         if (syncRes?.orderId) {
           savedOrderId = syncRes.orderId;
+          // FLOW Connect Phase 2: Loyalty readiness — link order ONLY for non-dine-in orders with an active customer phone
+          if (selectedCustomerId && !isDineIn && customerPhone && customerPhone.trim()) {
+            void linkPosOrderToCustomer(syncRes.orderId, selectedCustomerId, selectedCustomerAddressId);
+          }
         }
       } catch (syncErr) {
         console.warn('[handleHoldOrder] Direct save failed, queueing for background retry:', syncErr);
         enqueueSyncTask('hold', syncPayload);
       }
 
-      const scheduledKitchenPayload = effScheduledTime ? {
+      const scheduledKitchenPayload = effIsScheduled ? {
         id: savedOrderId || heldOrderId || 'SCHEDULED',
         isKitchenTicket: true,
         isScheduledOrder: true,
         concept_name: workspaceState.activeConcept?.name || 'NÉO',
         title: "*** SCHEDULED ORDER ***",
-        scheduled_for: `${effScheduledDate} ${effScheduledTime}`,
-        scheduled_time_display: formatScheduledTimeDisplay(effScheduledDate, effScheduledTime),
+        scheduled_for: effScheduledFor,
+        scheduled_time_display: effScheduledDisplay,
         scheduled_note: effScheduledNote,
         order_source: selectedChannel || "POS",
         order_type: isDineIn ? "dine_in" : orderType,
@@ -4754,10 +5232,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
             name: "*** SCHEDULED ORDER ***",
             qty: 1,
             customizations_print_text: [
-              `READY AT: ${formatScheduledTimeDisplay(effScheduledDate, effScheduledTime)}`,
+              `READY AT: ${effScheduledDisplay || effScheduledFor || ''}`,
               ...(effScheduledNote ? [`NOTE: ${effScheduledNote}`] : [])
             ],
-            note: `READY AT: ${formatScheduledTimeDisplay(effScheduledDate, effScheduledTime)}${effScheduledNote ? ` | ${effScheduledNote}` : ''}`
+            note: `READY AT: ${effScheduledDisplay || effScheduledFor || ''}${effScheduledNote ? ` | ${effScheduledNote}` : ''}`
           },
           ...ticketItems.map((it: any) => ({
             name: it.name,
@@ -4772,9 +5250,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       // 2. DISPATCH PRINTER JOBS IN BACKGROUND (Non-blocking)
       // If the order is scheduled for a future calendar day, do NOT fire tickets to the kitchen today!
       const isScheduledForFuture = Boolean(
-        effScheduledTime &&
+        effIsScheduled &&
         effScheduledDate &&
-        effScheduledDate > new Date().toISOString().split('T')[0]
+        effScheduledDate > getTodayLocalIsoDate()
       );
 
       if (!isScheduledForFuture) {
@@ -4794,9 +5272,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
               cashier_name: activeCashier?.name || user?.name || 'Cashier',
               service_type: isDineIn ? 'dine_in' : (orderType || 'takeout'),
               fire_round: 1,
-              is_scheduled: Boolean(effScheduledTime),
-              scheduled_for: effScheduledTime ? `${effScheduledDate} ${effScheduledTime}` : undefined,
-              scheduled_time_display: effScheduledTime ? formatScheduledTimeDisplay(effScheduledDate, effScheduledTime) : undefined,
+              is_scheduled: effIsScheduled,
+              scheduled_for: effScheduledFor,
+              scheduled_time_display: effScheduledDisplay,
               scheduled_notes: effScheduledNote || undefined
             },
             items: unprintedItems,
@@ -4833,6 +5311,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       setCustomerName("");
       setCustomerPhone("");
       setDeliveryAddress("");
+      setSelectedCustomerId(null);
+      setSelectedCustomerAddressId(null);
       setSelectedChannel(null);
       setMarketplaceOrderRef("");
       setEditingOrderId(null);
@@ -4842,6 +5322,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       setDiscountIsPercent(true);
       setDeliveryFee(0);
       setOrderType("pickup");
+      setScheduledOrderDate(getTodayLocalIsoDate());
       setScheduledOrderTime("");
       setScheduledOrderNote("");
       handleResetToMainMenu();
@@ -4916,9 +5397,30 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     changeCurrency?: "USD" | "LBP";
     customerName?: string;
     isAdvancePayment?: boolean;
+    scheduledOrderDate?: string;
+    scheduledOrderTime?: string;
+    scheduledOrderNote?: string;
   }) => {
     if (ticketItems.length === 0) return;
     if (!validateOrder(paymentDetails?.customerName, true)) return;
+    const isDineInOrder = Boolean(activeTableContext) || orderType === "dine_in";
+    const effPayScheduledDate = hasStaffMealItem ? "" : (paymentDetails?.scheduledOrderDate !== undefined ? paymentDetails.scheduledOrderDate : scheduledOrderDate);
+    const effPayScheduledTime = hasStaffMealItem ? "" : (paymentDetails?.scheduledOrderTime !== undefined ? paymentDetails.scheduledOrderTime : scheduledOrderTime);
+    const effPayScheduledNote = hasStaffMealItem ? "" : (paymentDetails?.scheduledOrderNote !== undefined ? paymentDetails.scheduledOrderNote : scheduledOrderNote);
+    const effPayIsScheduled = !isDineInOrder && !hasStaffMealItem && isScheduleSpecified(effPayScheduledDate, effPayScheduledTime);
+    const effPayScheduledFor = effPayIsScheduled
+      ? (effPayScheduledTime ? `${effPayScheduledDate} ${effPayScheduledTime}` : effPayScheduledDate)
+      : undefined;
+    const effPayScheduledDisplay = effPayIsScheduled
+      ? formatScheduledTimeDisplay(effPayScheduledDate, effPayScheduledTime)
+      : undefined;
+    const effectiveScheduledClient = paymentDetails?.customerName?.trim() || customerName;
+    if (effPayIsScheduled && !activeTableContext && !hasStaffMealItem && !hasValidScheduledClientName(effectiveScheduledClient)) {
+      setValidationError("⚠️ Please select a client name before placing a scheduled order.");
+      setCustomerSearchTab("name");
+      setIsCustomerSearchOpen(true);
+      return;
+    }
     if (!isShiftOpen) {
       alert("⚠️ A FLOW shift cash session must be open before processing payments or submitting orders.");
       setIsOpenShiftModalOpen(true);
@@ -4941,6 +5443,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       }
     }
 
+
     const actualPaymentMethod = hasStaffMealItem
       ? "On Account"
       : (paymentDetails?.paymentMethod ||
@@ -4948,7 +5451,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
           effectiveChannel === "NokNok" ? "NokNok" :
           selectedPaymentMethod));
 
-    const isDineIn = Boolean(activeTableContext);
+    const isDineIn = isDineInOrder;
     const isPickupOrder = orderType === "pickup" || (effectiveChannel || "").toLowerCase().includes("pick");
     const fallbackCustomer = isDineIn
       ? `Table ${activeTableContext?.tableCode}`
@@ -4966,8 +5469,11 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     const isTotersOrder = effectiveChannel === 'Toters' || (actualPaymentMethod || '').toLowerCase().includes('toter');
     const isNoknokOrder = effectiveChannel === 'NokNok' || (actualPaymentMethod || '').toLowerCase().includes('nok');
     const isAggregatorOrder = isTotersOrder || isNoknokOrder;
-    const finalOrderStatus = isAggregatorOrder ? "preparing" : (isAdvance ? "paid" : "completed");
-    const advanceInstructions = isAdvance ? "[PAID_IN_ADVANCE]" : undefined;
+    const finalOrderStatus = isAggregatorOrder ? "preparing" : ((!isDineIn && (isAdvance || effPayIsScheduled)) ? "paid" : "completed");
+    const advanceInstructions = [
+      isAdvance ? "[PAID_IN_ADVANCE]" : "",
+      effPayScheduledNote ? effPayScheduledNote.trim() : "",
+    ].filter(Boolean).join(" ").trim() || undefined;
 
     const effectiveBranchId = currentBranchId || commerceBranchLink?.flow_branch_id;
     if (!effectiveBranchId && !targetOrderId) {
@@ -4996,7 +5502,15 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       status: finalOrderStatus,
       customerName: finalCustomerName,
       customerPhone,
+      customer_id: (!isDineIn && customerPhone && customerPhone.trim() && selectedCustomerId) ? selectedCustomerId : undefined,
+      billing_type: billingType === 'company' && customerCompanyName.trim() ? 'company' : 'personal',
+      company_name: billingType === 'company' && customerCompanyName.trim() ? customerCompanyName.trim() : undefined,
+      company_mof: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyMof.trim() || undefined) : undefined,
+      company_address: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyAddress.trim() || undefined) : undefined,
       deliveryAddress,
+      is_scheduled: effPayIsScheduled,
+      scheduled_for: effPayScheduledFor,
+      scheduled_time_display: effPayScheduledDisplay,
       scheduled_note: advanceInstructions,
       marketplace_order_ref: ['Toters', 'NokNok'].includes(effectiveChannel) ? marketplaceOrderRef.trim() : undefined,
       marketplace_commission_pct: commissionPct,
@@ -5078,8 +5592,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       };
     });
 
-    if (scheduledOrderTime) {
-      const formattedSchedule = formatScheduledTimeDisplay(scheduledOrderDate, scheduledOrderTime);
+    if (effPayIsScheduled && effPayScheduledTime) {
+      const formattedSchedule = formatScheduledTimeDisplay(effPayScheduledDate, effPayScheduledTime);
       normalizedItems.unshift({
         qty: 1,
         name: "*** SCHEDULED ORDER ***",
@@ -5127,6 +5641,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       change_currency: paymentDetails?.changeCurrency || "USD",
       exchange_rate: exchangeRate || 89500,
       customer_name: finalCustomerName || defaultCustomer,
+      billing_type: billingType === 'company' && customerCompanyName.trim() ? 'company' : 'personal',
+      company_name: billingType === 'company' && customerCompanyName.trim() ? customerCompanyName.trim() : undefined,
+      company_mof: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyMof.trim() || undefined) : undefined,
+      company_address: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyAddress.trim() || undefined) : undefined,
       table_label: activeTableContext?.tableCode,
       table_code: activeTableContext?.tableCode,
       guest_count: activeTableContext?.guestCount,
@@ -5140,10 +5658,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       footer_message: localStorage.getItem('flow_pos_receipt_footer') || "Thank you for dining with us! Come back soon.",
       customer_phone: customerPhone,
       delivery_address: deliveryAddress,
-      is_scheduled: Boolean(scheduledOrderTime),
-      scheduled_for: scheduledOrderTime ? `${scheduledOrderDate} ${scheduledOrderTime}` : null,
-      scheduled_time_display: scheduledOrderTime ? formatScheduledTimeDisplay(scheduledOrderDate, scheduledOrderTime) : null,
-      scheduled_notes: scheduledOrderNote || null,
+      is_scheduled: effPayIsScheduled,
+      scheduled_for: effPayScheduledFor || null,
+      scheduled_time_display: effPayScheduledDisplay || null,
+      scheduled_notes: effPayScheduledNote || null,
       subtotal_amount: subtotal,
       delivery_fee: (!isDineIn && String(orderType || "").toLowerCase() === "delivery") ? (Number(deliveryFee) || 0) : 0,
       discount_amount: discountAmount,
@@ -5173,9 +5691,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       }
     }
     const isScheduledForFutureCheckout = Boolean(
-      scheduledOrderTime &&
-      scheduledOrderDate &&
-      scheduledOrderDate > new Date().toISOString().split('T')[0]
+      effPayIsScheduled &&
+      effPayScheduledDate &&
+      effPayScheduledDate > getTodayLocalIsoDate()
     );
     if (!isScheduledForFutureCheckout && unprintedCheckoutItems.length > 0) {
       buildPreparationPrintJobs({
@@ -5190,10 +5708,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
           cashier_name: activeCashier?.name || user?.name || 'Cashier',
           service_type: isDineIn ? 'dine_in' : (orderType || 'takeout'),
           fire_round: 1,
-          is_scheduled: Boolean(scheduledOrderTime),
-          scheduled_for: scheduledOrderTime ? `${scheduledOrderDate} ${scheduledOrderTime}` : undefined,
-          scheduled_time_display: scheduledOrderTime ? formatScheduledTimeDisplay(scheduledOrderDate, scheduledOrderTime) : undefined,
-          scheduled_notes: scheduledOrderNote || undefined
+          is_scheduled: effPayIsScheduled,
+          scheduled_for: effPayScheduledFor,
+          scheduled_time_display: effPayScheduledDisplay,
+          scheduled_notes: effPayScheduledNote || undefined
         },
         items: unprintedCheckoutItems,
         branchId: effectiveBranchId || undefined,
@@ -5304,6 +5822,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setCustomerName("");
     setCustomerPhone("");
     setDeliveryAddress("");
+    resetCustomerCompanyBilling();
+    setSelectedCustomerId(null);
+    setSelectedCustomerAddressId(null);
     setSelectedChannel(null);
     setMarketplaceOrderRef("");
     setEditingOrderId(null);
@@ -5312,7 +5833,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     setDiscountValInput(10);
     setDiscountIsPercent(true);
     setDeliveryFee(0);
+    resetScheduledOrderState();
     setOrderType("pickup");
+    setScheduledOrderDate(getTodayLocalIsoDate());
     setScheduledOrderTime("");
     setScheduledOrderNote("");
     setActiveTabModal(null);
@@ -5487,6 +6010,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       customer_name: order.customer_name || "",
       customer_phone: order.customer_phone || "",
       delivery_address: order.delivery_address || "",
+      billing_type: ((order.billing_type || order.billingType) === 'company' && (order.company_name || order.companyName)) ? 'company' : 'personal',
+      company_name: ((order.billing_type || order.billingType) === 'company' && (order.company_name || order.companyName)) ? (order.company_name || order.companyName) : undefined,
+      company_mof: ((order.billing_type || order.billingType) === 'company' && (order.company_name || order.companyName)) ? (order.company_mof || order.companyMof || undefined) : undefined,
+      company_address: ((order.billing_type || order.billingType) === 'company' && (order.company_name || order.companyName)) ? (order.company_address || order.companyAddress || undefined) : undefined,
       subtotal_amount: order.subtotal_amount || order.subtotal || 0,
       delivery_fee: Number(order.delivery_fee ?? order.deliveryFee ?? 0) || 0,
       discount_amount: order.discount_amount || order.discountAmount || 0,
@@ -5631,7 +6158,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
               canSwitchConcepts={isAdmin || Boolean(user?.can_switch_concepts) || Boolean(activeCashier?.can_switch_concepts) || hasPosPermission(activeCashier || user, 'switch_pos_concept')}
               cashierName={activeCashier?.name || user?.name || ''}
               onWorkspaceChanged={handleWorkspaceChanged}
-              onClearCartRequest={() => setTicketItems([])}
+              onClearCartRequest={() => { setTicketItems([]); resetScheduledOrderState(); }}
             />
 
             {/* Breadcrumb Navigation with Prominently Highlighted Main Menu */}
@@ -5820,10 +6347,6 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 <span>👤</span>
                 <span className="hidden xl:inline max-w-[90px] truncate">{activeCashier?.name || user?.name || 'User'}</span>
               </button>
-              <FullscreenToggleButton
-                compact
-                className="px-1.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold flex items-center justify-center cursor-pointer transition shadow-xs"
-              />
             </div>
 
             {/* Background Sync Pill */}
@@ -5979,6 +6502,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                     setCustomerName(`Table ${tableCode}`);
                     setCustomerPhone("");
                     setDeliveryAddress("");
+                    setSelectedCustomerId(null);
+                    setSelectedCustomerAddressId(null);
                     setSelectedChannel("POS");
                     setOrderType("dine_in");
                     setEditingOrderId(order.id);
@@ -6163,10 +6688,13 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                   setCustomerName(`Table ${tableCode}`);
                   setCustomerPhone("");
                   setDeliveryAddress("");
+                  setSelectedCustomerId(null);
+                  setSelectedCustomerAddressId(null);
                   setSelectedChannel("POS");
                   setOrderType("dine_in");
                   setEditingOrderId(orderId || null);
                   setEditingOrderVersion(null);
+                  resetScheduledOrderState();
                   setPosActiveView('sell');
 
                   try {
@@ -6365,8 +6893,18 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                           <button
                             key={btn.id || idx}
                             type="button"
-                            onClick={() => handleTouchButtonPress(btn)}
-                            disabled={isDisabled}
+                            {...(matchingProduct ? productLongPress.bind({ product: matchingProduct, isUnavailable }) : {})}
+                            onClick={(e) => {
+                              if (productLongPress.consumeLongPress()) {
+                                e.preventDefault();
+                                return;
+                              }
+                              if (isDisabled) return;
+                              handleTouchButtonPress(btn);
+                            }}
+                            disabled={!matchingProduct && isDisabled}
+                            aria-disabled={isDisabled}
+                            style={{ WebkitTouchCallout: 'none' }}
                             title={isUnavailable ? `⚠️ "${btn.label}" is unavailable` : btn.label}
                             className={`${fitAllRowsInViewport ? 'h-full' : 'min-h-[52px]'} ${activeGridDensity.minHeight} max-h-[110px] ${activeGridDensity.padding} rounded-2xl border flex flex-col items-center justify-center text-center shadow-xs transition-all active:scale-95 cursor-pointer relative overflow-hidden group select-none ${
                               isDisabled
@@ -6714,6 +7252,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                   onClick={() => {
                     setActiveTableContext(null);
                     setTicketItems([]);
+                    resetScheduledOrderState();
                     setPosActiveView('tables');
                     refreshFloorTables().catch(() => {});
                   }}
@@ -6729,16 +7268,52 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
             {!activeTableContext && (
               isRestaurantMode ? (
                 <div className="space-y-2 pt-1 border-t border-slate-200/60">
-                  <button type="button" onClick={() => setIsOrderSetupOpen(true)}
-                    className="w-full min-h-[56px] px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-left flex items-center justify-between gap-3 shadow-xs transition cursor-pointer">
-                    <span className="min-w-0">
-                      <span className="block text-base font-black text-slate-900">{!selectedChannel || ['POS', 'Pick-up', 'Phone', 'Delivery'].includes(selectedChannel) ? 'Store' : selectedChannel} · {orderType === 'delivery' ? 'Delivery' : 'Pickup'}</span>
-                      <span className="block text-sm text-slate-500 font-medium truncate">{customerName || customerPhone || (orderType === 'delivery' ? 'Add customer & delivery address' : 'Customer optional')}{customerName && customerPhone ? ' • ' + customerPhone : ''}</span>
-                    </span>
-                    <span className="text-sm font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg shrink-0">Change ›</span>
-                  </button>
+                  <div className="flex items-stretch gap-2">
+                    <button type="button" onClick={() => setIsOrderSetupOpen(true)}
+                      className="flex-1 min-w-0 min-h-[56px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-left flex items-center justify-between gap-2 shadow-xs transition cursor-pointer">
+                      <span className="min-w-0">
+                        <span className="block text-sm sm:text-base font-black text-slate-900 truncate">{!selectedChannel || ['POS', 'Pick-up', 'Phone', 'Delivery'].includes(selectedChannel) ? 'Store' : selectedChannel} · {orderType === 'delivery' ? 'Delivery' : 'Pickup'}</span>
+                        <span className="block text-xs sm:text-sm text-slate-500 font-medium truncate">{customerName || customerPhone || (orderType === 'delivery' ? 'Add customer & delivery address' : 'Customer optional')}{customerName && customerPhone ? ' • ' + customerPhone : ''}</span>
+                      </span>
+                      <span className="text-xs sm:text-sm font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded-lg shrink-0">Change ›</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomerSearchTab('name');
+                        setIsCustomerSearchOpen(true);
+                      }}
+                      className={`shrink-0 min-h-[56px] px-3.5 py-2 rounded-xl border font-black text-xs sm:text-sm flex flex-col items-center justify-center gap-0.5 shadow-xs transition active:scale-95 cursor-pointer ${
+                        customerName && customerName.trim() && !['pickup customer', 'direct order', '.'].includes(customerName.trim().toLowerCase())
+                          ? 'bg-emerald-50 hover:bg-emerald-100 text-[#1e5c4f] border-emerald-300'
+                          : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                      }`}
+                      title="Open customer database to select, add, or edit customer info"
+                    >
+                      <span className="text-base leading-none">👤</span>
+                      <span>Customer</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsRequestsModalOpen(true)}
+                      className={`relative shrink-0 min-h-[56px] px-3.5 py-2 rounded-xl border font-black text-xs sm:text-sm flex flex-col items-center justify-center gap-0.5 shadow-xs transition active:scale-95 cursor-pointer ${
+                        totalDueRemindersCount > 0
+                          ? 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-600'
+                          : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border-indigo-200'
+                      }`}
+                      title="Client Requests & Daily Reminders"
+                    >
+                      <span className="text-base leading-none">📋</span>
+                      <span>Requests</span>
+                      {totalDueRemindersCount > 0 && (
+                        <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black flex items-center justify-center shadow-sm">
+                          {totalDueRemindersCount}
+                        </span>
+                      )}
+                    </button>
+                  </div>
                   {/* ACTIVE SCHEDULED ORDER BADGE */}
-                  {scheduledOrderTime && (
+                  {isScheduleSpecified(scheduledOrderDate, scheduledOrderTime) && (
                     <div className="bg-purple-950/80 border border-purple-500/60 rounded-xl p-2.5 flex items-center justify-between text-xs shadow-lg animate-fade-in">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="text-base">⏳</span>
@@ -6767,6 +7342,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                         <button
                           type="button"
                           onClick={() => {
+                            setScheduledOrderDate(getTodayLocalIsoDate());
                             setScheduledOrderTime("");
                             setScheduledOrderNote("");
                           }}
@@ -6782,28 +7358,60 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
               ) : (
                 /* FAST DELIVERY & PICKUP MODE: 5-CHANNEL QUICK BAR (OVRLOAD / WICKD) */
                 <div className="space-y-2 pt-1 border-t border-slate-200/60">
-                  <div className="grid grid-cols-5 gap-1 p-1 bg-slate-900 rounded-xl border border-slate-700">
-                    {[
-                      { id: 'Toters', label: 'Toters 🟢', activeBg: 'bg-emerald-600 text-white' },
-                      { id: 'WhatsApp', label: 'WA 📱', activeBg: 'bg-green-600 text-white' },
-                      { id: 'POS', label: 'POS', activeBg: 'bg-amber-600 text-white' },
-                      { id: 'NokNok', label: 'NokNok 🔴', activeBg: 'bg-rose-600 text-white' },
-                      { id: 'App', label: 'App 📲', activeBg: 'bg-blue-600 text-white' },
-                    ].map((ch) => {
-                      const isSelected = selectedChannel === ch.id || (!selectedChannel && ch.id === 'POS');
-                      return (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          onClick={() => handleSelectChannelSource(ch.id)}
-                          className={`py-1.5 px-0.5 rounded-lg text-xs font-black transition cursor-pointer text-center truncate ${
-                            isSelected ? `${ch.activeBg} shadow-sm ring-1 ring-white/20` : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                          }`}
-                        >
-                          {ch.label}
-                        </button>
-                      );
-                    })}
+                  <div className="flex items-stretch gap-1.5">
+                    <div className="flex-1 min-w-0 grid grid-cols-5 gap-1 p-1 bg-slate-900 rounded-xl border border-slate-700">
+                      {[
+                        { id: 'Toters', label: 'Toters 🟢', activeBg: 'bg-emerald-600 text-white' },
+                        { id: 'WhatsApp', label: 'WA 📱', activeBg: 'bg-green-600 text-white' },
+                        { id: 'POS', label: 'POS', activeBg: 'bg-amber-600 text-white' },
+                        { id: 'NokNok', label: 'NokNok 🔴', activeBg: 'bg-rose-600 text-white' },
+                        { id: 'App', label: 'App 📲', activeBg: 'bg-blue-600 text-white' },
+                      ].map((ch) => {
+                        const isSelected = selectedChannel === ch.id || (!selectedChannel && ch.id === 'POS');
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => handleSelectChannelSource(ch.id)}
+                            className={`py-1.5 px-0.5 rounded-lg text-xs font-black transition cursor-pointer text-center truncate ${
+                              isSelected ? `${ch.activeBg} shadow-sm ring-1 ring-white/20` : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                            }`}
+                          >
+                            {ch.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomerSearchTab('name');
+                        setIsCustomerSearchOpen(true);
+                      }}
+                      className="shrink-0 px-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1 shadow-xs transition active:scale-95 cursor-pointer"
+                      title="Open customer database to select, add, or edit customer info"
+                    >
+                      <span>👤</span>
+                      <span>Customer</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsRequestsModalOpen(true)}
+                      className={`relative shrink-0 px-2.5 rounded-xl font-black text-xs flex items-center gap-1 shadow-xs transition active:scale-95 cursor-pointer ${
+                        totalDueRemindersCount > 0
+                          ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                          : 'bg-indigo-500 hover:bg-indigo-400 text-white'
+                      }`}
+                      title="Client Requests & Daily Reminders"
+                    >
+                      <span>📋</span>
+                      <span>Requests</span>
+                      {totalDueRemindersCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black leading-none">
+                          {totalDueRemindersCount}
+                        </span>
+                      )}
+                    </button>
                   </div>
 
                   {/* Delivery / Pickup Customer Inputs */}
@@ -7396,6 +8004,40 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
               </button>
             </div>
 
+            {/* Required Client Selection for Scheduled Orders */}
+            <div className={`p-3 rounded-xl border ${
+              hasValidScheduledClientName(customerName)
+                ? 'bg-emerald-50/70 border-emerald-200'
+                : 'bg-amber-50 border-amber-300'
+            }`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-black uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                    <span>👤</span>
+                    <span>Client Name</span>
+                    <span className={hasValidScheduledClientName(customerName) ? 'text-emerald-700' : 'text-rose-600'}>
+                      {hasValidScheduledClientName(customerName) ? '✓ Selected' : '* Required'}
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold text-slate-900 truncate mt-0.5">
+                    {hasValidScheduledClientName(customerName)
+                      ? `${customerName.trim()}${customerPhone ? ` • ${customerPhone}` : ''}`
+                      : 'Select a client before scheduling this order'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerSearchTab('name');
+                    setIsCustomerSearchOpen(true);
+                  }}
+                  className="shrink-0 px-3 py-2 rounded-xl bg-[#1e5c4f] hover:bg-[#16473D] text-white font-black text-xs transition active:scale-95 shadow-xs cursor-pointer"
+                >
+                  {hasValidScheduledClientName(customerName) ? 'Change' : 'Select Customer'}
+                </button>
+              </div>
+            </div>
+
             {/* Quick Time Presets */}
             <div>
               <label className="text-xs font-bold text-slate-700 block mb-1.5">
@@ -7458,7 +8100,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
             </div>
 
             {/* Preview Banner */}
-            {scheduledOrderTime && (
+            {isScheduleSpecified(scheduledOrderDate, scheduledOrderTime) && (
               <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-xs space-y-1">
                 <div className="font-bold text-purple-900 flex items-center gap-1.5">
                   <span>🖨️</span>
@@ -7476,10 +8118,11 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
             {/* Actions */}
             <div className="flex items-center gap-2 pt-2 border-t border-slate-200">
-              {scheduledOrderTime && (
+              {isScheduleSpecified(scheduledOrderDate, scheduledOrderTime) && (
                 <button
                   type="button"
                   onClick={() => {
+                    setScheduledOrderDate(getTodayLocalIsoDate());
                     setScheduledOrderTime("");
                     setScheduledOrderNote("");
                     setIsScheduleModalOpen(false);
@@ -7502,7 +8145,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 disabled={isSubmitting}
                 onClick={async () => {
                   setIsScheduleModalOpen(false);
-                  await handleHoldOrder({ scheduledTime: '', scheduledNote: '' });
+                  resetScheduledOrderState();
+                  await handleHoldOrder({ scheduledDate: getTodayLocalIsoDate(), scheduledTime: '', scheduledNote: '' });
                 }}
                 className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-black text-xs transition shadow-md cursor-pointer"
               >
@@ -7510,13 +8154,19 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
               </button>
               <button
                 type="button"
-                disabled={isSubmitting || !scheduledOrderDate || !scheduledOrderTime}
+                disabled={isSubmitting || !isScheduleSpecified(scheduledOrderDate, scheduledOrderTime) || !hasValidScheduledClientName(customerName)}
                 onClick={async () => {
+                  if (!hasValidScheduledClientName(customerName)) {
+                    setValidationError("⚠️ Please select a client name before placing a scheduled order.");
+                    setCustomerSearchTab("name");
+                    setIsCustomerSearchOpen(true);
+                    return;
+                  }
                   setIsScheduleModalOpen(false);
                   await handleHoldOrder({ scheduledDate: scheduledOrderDate, scheduledTime: scheduledOrderTime, scheduledNote: scheduledOrderNote });
                 }}
-                className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-black text-xs transition shadow-lg shadow-amber-950/50"
-                title="Save the order with its ready time and print a scheduled kitchen ticket; no payment is taken"
+                className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-black text-xs transition shadow-lg shadow-amber-950/50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                title={!hasValidScheduledClientName(customerName) ? "Select a client name first to schedule this order" : "Save the order with its ready date/time as a Pre-Order; no payment is taken"}
               >
                 Schedule Order
               </button>
@@ -8394,12 +9044,20 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                     {/* ORDERS IN THIS DATE GROUP */}
                     <div className="space-y-3 pl-1">
                       {ordersGroup.map((order) => {
+                        const stLower = (order.status || "").toLowerCase();
                         const isCompleted =
-                          (order.status || "").toLowerCase() === "completed" ||
-                          (order.status || "").toLowerCase() === "delivered";
+                          stLower === "completed" ||
+                          stLower === "delivered";
                         const isCancelled =
-                          (order.status || "").toLowerCase() === "cancelled" ||
-                          (order.status || "").toLowerCase() === "rejected";
+                          stLower === "cancelled" ||
+                          stLower === "canceled" ||
+                          stLower === "rejected";
+                        const isPreordered =
+                          Boolean(order.is_scheduled) &&
+                          !isCompleted &&
+                          !isCancelled &&
+                          stLower !== "ready";
+                        const displayStatus = isPreordered ? "Pre-ordered" : order.status;
                         const canEdit = !isCompleted && !isCancelled;
 
                         return (
@@ -8434,15 +9092,17 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                                   <span className="text-[10px] bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded font-bold uppercase">
                                     {order.order_type || "pickup"}
                                   </span>
-                                  {order.status && (
+                                  {displayStatus && (
                                     <span className={`text-[10px] px-2 py-0.5 rounded font-extrabold uppercase border ${
                                       isCompleted
                                         ? "bg-slate-100 text-slate-700 border-slate-300"
                                         : isCancelled
                                         ? "bg-rose-50 text-rose-700 border-rose-300"
+                                        : isPreordered
+                                        ? "bg-amber-50 text-amber-800 border-amber-300"
                                         : "bg-emerald-50 text-emerald-800 border-emerald-300"
                                     }`}>
-                                      {order.status}
+                                      {displayStatus}
                                     </span>
                                   )}
                                 </div>
@@ -8678,6 +9338,16 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         isSubmitting={isSubmitting}
         customerName={customerName?.trim() === "." ? "" : customerName}
         customerPhone={customerPhone}
+        billingType={billingType}
+        companyName={customerCompanyName}
+        companyMof={customerCompanyMof}
+        companyAddress={customerCompanyAddress}
+        onBillingTypeChange={(next) => setBillingType(next)}
+        onSelectCustomerFromModal={handleSelectCustomer}
+        onOpenCustomerModal={() => {
+          setCustomerSearchTab("name");
+          setIsCustomerSearchOpen(true);
+        }}
         scheduledOrderDate={scheduledOrderDate}
         scheduledOrderTime={scheduledOrderTime}
         scheduledOrderNote={scheduledOrderNote}
@@ -8753,6 +9423,24 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                     </span>
                   </button>
 
+                  {customerPhone && customerPhone.trim().length >= 6 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomer360State({
+                          isOpen: true,
+                          callEvent: null,
+                          phone: customerPhone.trim(),
+                          customerId: selectedCustomerId || null,
+                        });
+                      }}
+                      className="min-h-[44px] px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black tracking-wide transition cursor-pointer flex-shrink-0"
+                      title="Open Customer 360° Profile"
+                    >
+                      360°
+                    </button>
+                  )}
+
                   {(customerName || customerPhone) && (
                     <button
                       type="button"
@@ -8760,6 +9448,9 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                         setCustomerName('');
                         setCustomerPhone('');
                         setDeliveryAddress('');
+                        resetCustomerCompanyBilling();
+                        setSelectedCustomerId(null);
+                        setSelectedCustomerAddressId(null);
                         setDetectedWaLocation(null);
                       }}
                       className="min-h-[44px] px-2.5 rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 border border-slate-300 hover:border-rose-300 text-xs font-bold transition cursor-pointer flex-shrink-0"
@@ -8768,6 +9459,24 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                       ✕
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => setIsRequestsModalOpen(true)}
+                    className={`min-h-[44px] px-3 rounded-xl border flex items-center gap-1.5 text-xs font-black transition active:scale-98 cursor-pointer flex-shrink-0 shadow-xs ${
+                      totalDueRemindersCount > 0
+                        ? 'bg-indigo-600 hover:bg-indigo-700 border-indigo-600 text-white'
+                        : 'bg-white hover:bg-indigo-50 border-slate-200 hover:border-indigo-300 text-indigo-700'
+                    }`}
+                    title="Client Requests & Daily Reminders"
+                  >
+                    <span>📋 Requests</span>
+                    {totalDueRemindersCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black leading-none">
+                        {totalDueRemindersCount}
+                      </span>
+                    )}
+                  </button>
                 </div>
 
                 {(orderType === "delivery" || customerPhone || customerName) && (
@@ -8798,6 +9507,51 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                         className="mt-1 w-full bg-white border border-slate-300 rounded-lg min-h-[44px] px-3 py-2 text-sm text-slate-900 focus:outline-none focus:border-pos-primary shadow-xs"
                       />
                     </label>
+                  </div>
+                )}
+
+                {customerCompanyName && (
+                  <div className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                    billingType === 'company'
+                      ? 'bg-indigo-50 border-indigo-300'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700">
+                        {billingType === 'company' ? '🏢 Receipt Under Company' : '👤 Receipt Under Personal Name'}
+                      </div>
+                      <div className="text-xs font-black text-slate-900 truncate">
+                        {customerCompanyName}
+                        {customerCompanyMof ? ` · MOF: ${customerCompanyMof}` : ''}
+                      </div>
+                      {customerCompanyAddress && (
+                        <div className="text-[10px] text-slate-600 truncate">{customerCompanyAddress}</div>
+                      )}
+                    </div>
+                    <div className="flex items-center bg-white p-0.5 rounded-lg border border-slate-200 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setBillingType('personal')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-black transition cursor-pointer ${
+                          billingType !== 'company'
+                            ? 'bg-[#1e5c4f] text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Personal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBillingType('company')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-black transition cursor-pointer ${
+                          billingType === 'company'
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Company
+                      </button>
+                    </div>
                   </div>
                 )}
                   {/* WHATSAPP LOCATION DETECTED BADGE / AUTO-FILL PROMPT */}
@@ -8883,9 +9637,19 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         isOpen={isCustomerSearchOpen}
         onClose={() => setIsCustomerSearchOpen(false)}
         onSelectCustomer={handleSelectCustomer}
+        onOpenCustomer360={(c) => {
+          if (!c.customer_phone) return;
+          setCustomer360State({
+            isOpen: true,
+            callEvent: null,
+            phone: c.customer_phone,
+            customerId: null,
+          });
+        }}
         initialPhone={customerPhone}
         initialName={customerName}
         initialTab={customerSearchTab}
+        restaurantId={currentRestaurantId}
       />
 
       {/* FULL MENU PRODUCT SEARCH MODAL WITH TOUCH KEYBOARD */}
@@ -8897,6 +9661,145 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         restaurantId={currentRestaurantId}
         conceptId={workspaceState.activeConcept.id}
         isProduct86d={isProduct86d}
+      />
+
+      {/* LONG-PRESS PRODUCT DETAILS POPUP */}
+      <PosProductDetailsModal
+        product={previewProduct?.product || null}
+        channel={selectedChannel}
+        isUnavailable={previewProduct?.isUnavailable}
+        onClose={() => setPreviewProduct(null)}
+      />
+
+      {/* NEW ORDER FROM APP NOTIFICATION POPUP */}
+      <NewAppOrderNotificationModal
+        order={incomingAppOrderAlert}
+        pendingCount={incomingAppOrderCount}
+        onDismiss={dismissIncomingAppOrderAlert}
+        onViewOrders={() => {
+          dismissAllIncomingAppOrderAlerts();
+          setPosActiveView("orders");
+        }}
+      />
+
+      {/* FLOW CONNECT PHASE 2: NON-BLOCKING INCOMING CALL POPUP */}
+      <IncomingCallPopup
+        call={incomingCallAlert}
+        pendingCount={incomingCallCount}
+        activeConceptId={workspaceState.activeConcept.id}
+        hasActiveOrderInCart={ticketItems.length > 0}
+        onDismiss={dismissIncomingCallAlert}
+        onOpenCustomer360={(call) => {
+          setCustomer360State({
+            isOpen: true,
+            callEvent: call,
+            phone: call.phone_e164,
+            customerId: call.matched_customer_id || call.customer_snapshot?.customer_id || null,
+          });
+        }}
+        onCreateOrderForExisting={(selection) => {
+          void applyIncomingCallToOrder(selection);
+        }}
+        onCreateNewCustomerAndOrder={async ({ callEvent, conceptId, name, phone, deliveryAddress: addr }) => {
+          const created = await createCustomerFromIncomingCall({
+            restaurantId: currentRestaurantId,
+            conceptId,
+            phone,
+            name,
+            deliveryAddress: addr,
+          });
+          await applyIncomingCallToOrder({
+            callEvent,
+            conceptId,
+            customerId: created.customer_id,
+            customerName: created.name,
+            customerPhone: created.phone,
+            deliveryAddress: created.delivery_address || addr,
+            addressId: created.address_id || null,
+            callSource: callEvent.call_source,
+          });
+        }}
+      />
+
+      {/* FLOW CONNECT + FLOW LOYALTY: CUSTOMER 360° PROFILE DRAWER */}
+      <Customer360Drawer
+        isOpen={customer360State.isOpen}
+        onClose={() => setCustomer360State((prev) => ({ ...prev, isOpen: false }))}
+        staffContext={
+          (activeCashier?.id || user?.id) && currentRestaurantId
+            ? {
+                employeeId: String(activeCashier?.id || user?.id),
+                restaurantId: String(currentRestaurantId),
+                branchId: commerceBranchLink?.flow_branch_id || currentBranchId || null,
+                terminalId: persistentTerminalId || null,
+              }
+            : null
+        }
+        activeConceptId={workspaceState.activeConcept.id}
+        activeConceptName={workspaceState.activeConcept.display_name || workspaceState.activeConcept.name || 'NÉO'}
+        selectedChannel={selectedChannel || 'POS'}
+        callEvent={customer360State.callEvent}
+        initialPhone={customer360State.phone}
+        initialCustomerId={customer360State.customerId}
+        hasActiveOrderInCart={ticketItems.length > 0}
+        activeCartContext={{
+          itemCount: ticketItems.length,
+          customerId: selectedCustomerId,
+          customerPhone,
+          customerName,
+          isDineIn: Boolean(activeTableContext),
+        }}
+        catalogProducts={products as any[]}
+        isProduct86d={isProduct86d}
+        onStartNewOrder={(payload) => {
+          void applyCustomer360OrderContext(payload, true);
+        }}
+        onSelectDeliveryAddress={handleSelectAddressFrom360}
+        onAddProductToCart={handleAddProductFrom360}
+        onRepeatOrder={handleRepeatOrderFrom360}
+        onCreateCustomerExplicit={createCustomerFromIncomingCall}
+      />
+
+      {/* CLIENT REQUESTS MODAL */}
+      <CustomerRequestsModal
+        isOpen={isRequestsModalOpen}
+        onClose={() => setIsRequestsModalOpen(false)}
+        requests={customerRequests}
+        loading={customerRequestsLoading}
+        tableMissing={customerRequestsTableMissing}
+        duePreOrderCount={duePreOrders.length}
+        onOpenDailyReminder={() => setIsDailyReminderOpen(true)}
+        onRefresh={() => refreshCustomerRequestsAndReminders()}
+        restaurantId={currentRestaurantId}
+        conceptId={workspaceState.activeConcept.id}
+        conceptName={workspaceState.activeConcept.name}
+        branchId={currentBranchId || commerceBranchLink?.flow_branch_id}
+        staffName={activeCashier?.name || user?.name || 'Cashier'}
+        initialCustomer={
+          customerName || customerPhone
+            ? {
+                id: selectedCustomerId,
+                name: customerName,
+                phone: customerPhone,
+              }
+            : null
+        }
+      />
+
+      {/* DAILY DEADLINE REMINDER POPUP (CLIENT REQUESTS + PRE-ORDERS) */}
+      <DailyDeadlineReminderModal
+        isOpen={isDailyReminderOpen && Boolean(activeCashier)}
+        onClose={() => setIsDailyReminderOpen(false)}
+        dueRequests={dueCustomerRequests}
+        duePreOrders={duePreOrders}
+        staffName={activeCashier?.name || user?.name || 'Cashier'}
+        onRefresh={() => refreshCustomerRequestsAndReminders()}
+        onOpenPreOrder={(po) => {
+          setIsDailyReminderOpen(false);
+          setPosActiveView('sell');
+          loadOrderToTicket(po.rawOrder, po.order_source || 'POS');
+        }}
+        onOpenAddRequest={() => setIsRequestsModalOpen(true)}
       />
 
       {/* OVERDUE SHIFT ALERT MODAL */}
