@@ -615,42 +615,40 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
             </div>
           </div>
 
-          {/* RECEIPT BILLING TARGET + INLINE DISCOUNT CONTROLS */}
-          <div className={`px-3 py-2 rounded-xl border shadow-xs flex-shrink-0 ${
-            !isStaffMealOrder && billingType === 'company' && companyName
-              ? 'bg-indigo-50 border-indigo-300'
-              : 'bg-white border-slate-200'
-          }`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              {!isStaffMealOrder && (
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                      RECEIPT FOR:
+          {/* RECEIPT BILLING TARGET: PERSONAL VS COMPANY */}
+          {!isStaffMealOrder && (
+            <div className={`px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 shadow-xs flex-shrink-0 ${
+              billingType === 'company' && companyName
+                ? 'bg-indigo-50 border-indigo-300'
+                : 'bg-white border-slate-200'
+            }`}>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                    RECEIPT FOR:
+                  </span>
+                  {billingType === 'company' && companyName ? (
+                    <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-indigo-600 text-white">
+                      🏢 COMPANY
                     </span>
-                    {billingType === 'company' && companyName ? (
-                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-indigo-600 text-white">
-                        🏢 COMPANY
-                      </span>
-                    ) : (
-                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
-                        👤 PERSONAL
-                      </span>
-                    )}
-                    <span className="text-xs font-black text-slate-900 truncate">
-                      {billingType === 'company' && companyName
-                        ? `${companyName}${companyMof ? ` · MOF: ${companyMof}` : ''}`
-                        : (sanitizeClientName(customerName) || (isTable && tableCode ? `Table ${tableCode}` : 'Walk-in'))}
+                  ) : (
+                    <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
+                      👤 PERSONAL
                     </span>
-                  </div>
-                  {billingType === 'company' && companyAddress && (
-                    <div className="text-[10px] text-indigo-800 truncate">{companyAddress}</div>
                   )}
+                  <span className="text-xs font-black text-slate-900 truncate">
+                    {billingType === 'company' && companyName
+                      ? `${companyName}${companyMof ? ` · MOF: ${companyMof}` : ''}`
+                      : (sanitizeClientName(customerName) || (isTable && tableCode ? `Table ${tableCode}` : 'Walk-in / Standard'))}
+                  </span>
                 </div>
-              )}
+                {billingType === 'company' && companyAddress && (
+                  <div className="text-[10px] text-indigo-800 truncate">{companyAddress}</div>
+                )}
+              </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {!isStaffMealOrder && companyName && onBillingTypeChange && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {companyName && onBillingTypeChange && (
                   <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
                     <button
                       type="button"
@@ -676,28 +674,31 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                     </button>
                   </div>
                 )}
-
-                {!isStaffMealOrder && onOpenCustomerModal && (
+                {onOpenCustomerModal && (
                   <button
                     type="button"
                     onClick={onOpenCustomerModal}
-                    className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black transition cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black transition cursor-pointer"
                   >
                     {companyName || sanitizeClientName(customerName) ? 'Change Client' : '+ Client / Company'}
                   </button>
                 )}
+              </div>
+            </div>
+          )}
 
-                {!isStaffMealOrder && <div className="h-5 w-px bg-slate-200 mx-0.5" />}
-
-                {/* DISCOUNT CONTROLS TO THE RIGHT OF CLIENT/COMPANY */}
-                <div className="flex items-center gap-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
-                    🏷️ Discount:
-                  </span>
+          {/* DISCOUNT CONTROLS */}
+          <div className="px-3 py-2 rounded-xl bg-white border border-slate-200 flex-shrink-0 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-black uppercase tracking-wider text-slate-700">
+                  🏷️ Discount:
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => onApplyDiscount?.("none", 0, true, null)}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
                       !selectedDiscountRule && (discountType === "none" || discountAmount === 0)
                         ? "bg-slate-700 text-white border border-slate-500 shadow-xs"
                         : "bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50"
@@ -708,26 +709,30 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsCustomDiscountOpen(!isCustomDiscountOpen)}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
                       isCustomDiscountOpen || (!selectedDiscountRule && discountType === "custom")
                         ? "bg-amber-100 border border-amber-500 text-amber-900"
                         : "bg-white border border-slate-200 text-slate-700 hover:border-amber-400 hover:bg-slate-50"
                     }`}
                   >
-                    Custom{discountAmount > 0 ? ` (-$${discountAmount.toFixed(2)})` : ""}
+                    Custom
                   </button>
-                  {discountAmount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onApplyDiscount?.("none", 0, true, null)}
-                      title="Clear Discount"
-                      className="px-1.5 py-1 rounded-lg text-[10px] text-rose-600 hover:bg-rose-50 font-black cursor-pointer"
-                    >
-                      ✕
-                    </button>
-                  )}
                 </div>
+                {discountAmount > 0 && (
+                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                    -${discountAmount.toFixed(2)}
+                  </span>
+                )}
               </div>
+              {discountAmount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onApplyDiscount?.("none", 0, true, null)}
+                  className="text-[11px] text-rose-500 hover:text-rose-600 font-bold hover:underline cursor-pointer"
+                >
+                  Clear Discount
+                </button>
+              )}
             </div>
 
             {/* Custom Discount Drawer */}
@@ -952,19 +957,25 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                       Dollars given back; remainder in LBP at {rate.toLocaleString()} LBP / $1.
                     </p>
 
-                    {/* Return change in USD + Quick Bill Presets side-by-side */}
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={isSubmitting}
-                        onClick={() => {
-                          const amt = Math.floor((selectedMethod === 'cash_lbp' ? changeDueUsdFromLbp : changeDueUsd) * 100 + 0.000001) / 100;
-                          setReturnedUsdInput(amt > 0 ? String(amt) : '');
-                        }}
-                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[11px] font-bold text-slate-700 shadow-xs cursor-pointer shrink-0"
-                      >
-                        Return change in USD
-                      </button>
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => {
+                        const amt = Math.floor((selectedMethod === 'cash_lbp' ? changeDueUsdFromLbp : changeDueUsd) * 100 + 0.000001) / 100;
+                        setReturnedUsdInput(amt > 0 ? String(amt) : '');
+                      }}
+                      className="mt-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[11px] font-bold text-slate-700 shadow-xs cursor-pointer"
+                    >
+                      Return change in USD
+                    </button>
+                  </div>
+
+                  {/* Quick Presets */}
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1">
+                      Quick Bill Presets:
+                    </span>
+                    <div className="flex flex-wrap gap-1">
                       {(selectedMethod === "cash_usd" ? usdPresets : lbpPresets).map((preset, idx) => (
                         <button
                           key={idx}
