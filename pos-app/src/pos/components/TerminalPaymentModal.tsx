@@ -2,6 +2,7 @@ import { splitCashChange } from '../payments/cashChange';
 import React, { useState, useEffect, useMemo } from "react";
 import { supabase } from "../../api/supabase";
 import { CustomerSearchModal, extractCorePhone, getPhoneSearchVariants, CustomerData } from "./CustomerSearchModal";
+import { ScheduleDateTimePicker } from "./ScheduleDateTimePicker";
 import { PosDiscountRule } from "../services/discountService";
 
 export const sanitizeClientName = (name?: string): string => {
@@ -1316,28 +1317,12 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
               </div>
 
               {/* Date & Time Pickers */}
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] font-bold text-slate-500 block mb-1">Target Ready Date:</label>
-                  <input
-                    type="date"
-                  inputMode="none"
-                    value={schedDate}
-                    onChange={(e) => setSchedDate(e.target.value)}
-                    className="w-full bg-white border border-slate-300 focus:border-[#1e5c4f] rounded-xl px-2.5 py-1.5 text-xs text-slate-900 outline-none shadow-xs"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold text-slate-500 block mb-1">Target Ready Time:</label>
-                  <input
-                    type="time"
-                  inputMode="none"
-                    value={schedTime}
-                    onChange={(e) => setSchedTime(e.target.value)}
-                    className="w-full bg-white border border-slate-300 focus:border-[#1e5c4f] rounded-xl px-2.5 py-1.5 text-xs text-slate-900 outline-none shadow-xs"
-                  />
-                </div>
-              </div>
+              <ScheduleDateTimePicker
+                date={schedDate}
+                time={schedTime}
+                onDateChange={setSchedDate}
+                onTimeChange={setSchedTime}
+              />
 
               {/* Kitchen Prep Note */}
               <div>
