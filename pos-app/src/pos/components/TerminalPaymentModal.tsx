@@ -517,16 +517,16 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   return (
     <div className="fixed inset-0 bg-[#F5F6F4] z-50 flex flex-col text-slate-900 print:hidden animate-fade-in select-none">
       {/* FULL PAGE HEADER */}
-      <div className="h-14 px-6 bg-white border-b border-slate-200 flex items-center justify-between flex-shrink-0 shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-[#1e5c4f] border border-emerald-200 flex items-center justify-center text-xl font-black shadow-xs">
+      <div className="h-12 px-4 sm:px-6 bg-white border-b border-slate-200 flex items-center justify-between flex-shrink-0 shadow-xs">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-emerald-50 text-[#1e5c4f] border border-emerald-200 flex items-center justify-center text-base font-black shadow-xs">
             {isTable ? "🪑" : "💳"}
           </div>
           <div>
-            <h3 className="font-black text-base sm:text-lg text-slate-900 leading-tight">
+            <h3 className="font-black text-sm sm:text-base text-slate-900 leading-tight">
               {isTable ? `Settle & Close Table ${tableCode}` : "Settle Order & Print Receipt"}
             </h3>
-             <p className="text-xs text-slate-500">
+             <p className="text-[11px] text-slate-500 leading-tight">
                 {isTable
                   ? `Table ${tableCode} — ${orderType?.toUpperCase() || 'DINE IN'}`
                   : `${orderType?.toUpperCase()} Order Checkout`}
@@ -538,7 +538,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
           type="button"
           onClick={onClose}
           disabled={isSubmitting}
-          className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 flex items-center gap-2 text-xs font-black transition cursor-pointer active:scale-95 border border-slate-300 shadow-xs"
+          className="h-8 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 flex items-center gap-1.5 text-xs font-black transition cursor-pointer active:scale-95 border border-slate-300 shadow-xs"
         >
           <span>✕</span>
           <span>Back to Register</span>
@@ -576,84 +576,86 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
       )}
 
       {/* FULL PAGE MAIN CONTENT: TWO-COLUMN NO-SCROLL LAYOUT */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden p-3 sm:p-4 gap-4">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden p-2.5 sm:p-3 gap-3">
         {/* PAYMENT COLUMN: TOTAL, METHOD SELECTOR, CASH TENDER & CHANGE */}
-        <div className={`${(isTable || isStaffMealOrder) ? 'w-full max-w-3xl mx-auto' : 'lg:w-1/2'} flex flex-col gap-3 h-full overflow-y-auto no-scrollbar`}>
+        <div className={`${(isTable || isStaffMealOrder) ? 'w-full max-w-3xl mx-auto' : 'lg:w-1/2'} flex flex-col gap-2 h-full overflow-y-auto no-scrollbar`}>
           {/* TOTAL DUE BANNER */}
-          <div className="p-3.5 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-3 shadow-xs flex-shrink-0">
+          <div className="px-3 py-2 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2 shadow-xs flex-shrink-0">
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
                   TOTAL DUE TO PAY
                 </span>
                 {discountAmount > 0 && (
-                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300">
-                    Discount -${discountAmount.toFixed(2)} applied
+                  <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-800">
+                    Discount -${discountAmount.toFixed(2)}
                   </span>
                 )}
               </div>
-              <div className="flex items-baseline gap-2 mt-0.5">
-                <span className="text-3xl sm:text-4xl font-black text-pos-primary">
+              <div className="flex items-baseline gap-2">
+                <span className="text-2xl sm:text-3xl font-black text-pos-primary leading-tight">
                   ${payableTotalUsd.toFixed(2)}
                 </span>
-                <span className="text-sm sm:text-base font-bold text-slate-700">
+                <span className="text-xs sm:text-sm font-bold text-slate-700">
                   ≈ {totalLbp.toLocaleString()} LBP
                 </span>
+                {typeof subtotal === "number" && discountAmount > 0 && (
+                  <span className="text-[10px] text-slate-500 font-medium">
+                    (Sub: ${subtotal.toFixed(2)})
+                  </span>
+                )}
               </div>
-              {typeof subtotal === "number" && discountAmount > 0 && (
-                <div className="text-[11px] text-slate-500 font-medium mt-0.5">
-                  Subtotal: ${subtotal.toFixed(2)} • Discount: -${discountAmount.toFixed(2)}
-                </div>
-              )}
             </div>
 
-            <div className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-right">
-              <span className="text-[10px] text-slate-500 block font-bold">EXCHANGE RATE</span>
-              <span className="text-xs font-black text-emerald-800 font-mono">
+            <div className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-right shrink-0">
+              <span className="text-[9px] text-slate-500 block font-bold leading-tight">EXCHANGE RATE</span>
+              <span className="text-[11px] font-black text-emerald-800 font-mono">
                 1 USD = {rate.toLocaleString()} LBP
               </span>
             </div>
           </div>
 
-          {/* RECEIPT BILLING TARGET: PERSONAL VS COMPANY */}
-          {!isStaffMealOrder && (
-            <div className={`px-3.5 py-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 shadow-xs flex-shrink-0 ${
-              billingType === 'company' && companyName
-                ? 'bg-indigo-50 border-indigo-300'
-                : 'bg-white border-slate-200'
-            }`}>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                    RECEIPT FOR:
-                  </span>
-                  {billingType === 'company' && companyName ? (
-                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-600 text-white">
-                      🏢 COMPANY
+          {/* RECEIPT BILLING TARGET + INLINE DISCOUNT CONTROLS */}
+          <div className={`px-3 py-2 rounded-xl border shadow-xs flex-shrink-0 ${
+            !isStaffMealOrder && billingType === 'company' && companyName
+              ? 'bg-indigo-50 border-indigo-300'
+              : 'bg-white border-slate-200'
+          }`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {!isStaffMealOrder && (
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                      RECEIPT FOR:
                     </span>
-                  ) : (
-                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
-                      👤 PERSONAL
+                    {billingType === 'company' && companyName ? (
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-indigo-600 text-white">
+                        🏢 COMPANY
+                      </span>
+                    ) : (
+                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900">
+                        👤 PERSONAL
+                      </span>
+                    )}
+                    <span className="text-xs font-black text-slate-900 truncate">
+                      {billingType === 'company' && companyName
+                        ? `${companyName}${companyMof ? ` · MOF: ${companyMof}` : ''}`
+                        : (sanitizeClientName(customerName) || (isTable && tableCode ? `Table ${tableCode}` : 'Walk-in'))}
                     </span>
+                  </div>
+                  {billingType === 'company' && companyAddress && (
+                    <div className="text-[10px] text-indigo-800 truncate">{companyAddress}</div>
                   )}
                 </div>
-                <div className="text-xs font-black text-slate-900 truncate mt-0.5">
-                  {billingType === 'company' && companyName
-                    ? `${companyName}${companyMof ? ` · MOF: ${companyMof}` : ''}`
-                    : (sanitizeClientName(customerName) || (isTable && tableCode ? `Table ${tableCode}` : 'Walk-in / Standard'))}
-                </div>
-                {billingType === 'company' && companyAddress && (
-                  <div className="text-[10px] text-indigo-800 truncate">{companyAddress}</div>
-                )}
-              </div>
+              )}
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                {companyName && onBillingTypeChange && (
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                {!isStaffMealOrder && companyName && onBillingTypeChange && (
                   <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
                     <button
                       type="button"
                       onClick={() => onBillingTypeChange('personal')}
-                      className={`px-2 py-1 rounded-md text-[11px] font-black transition cursor-pointer ${
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-black transition cursor-pointer ${
                         billingType !== 'company'
                           ? 'bg-[#1e5c4f] text-white shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
@@ -664,7 +666,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                     <button
                       type="button"
                       onClick={() => onBillingTypeChange('company')}
-                      className={`px-2 py-1 rounded-md text-[11px] font-black transition cursor-pointer ${
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-black transition cursor-pointer ${
                         billingType === 'company'
                           ? 'bg-indigo-600 text-white shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
@@ -674,88 +676,76 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                     </button>
                   </div>
                 )}
-                {onOpenCustomerModal && (
+
+                {!isStaffMealOrder && onOpenCustomerModal && (
                   <button
                     type="button"
                     onClick={onOpenCustomerModal}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black transition cursor-pointer"
+                    className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black transition cursor-pointer"
                   >
                     {companyName || sanitizeClientName(customerName) ? 'Change Client' : '+ Client / Company'}
                   </button>
                 )}
-              </div>
-            </div>
-          )}
 
-          {/* DISCOUNT CONTROLS */}
-          <div className="p-3 rounded-xl bg-white border border-slate-200 flex-shrink-0 shadow-xs">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-black uppercase tracking-wider text-slate-700">
-                  🏷️ Discount:
-                </span>
-                {discountAmount > 0 && (
-                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                    -${discountAmount.toFixed(2)}
+                {!isStaffMealOrder && <div className="h-5 w-px bg-slate-200 mx-0.5" />}
+
+                {/* DISCOUNT CONTROLS TO THE RIGHT OF CLIENT/COMPANY */}
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+                    🏷️ Discount:
                   </span>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => onApplyDiscount?.("none", 0, true, null)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                      !selectedDiscountRule && (discountType === "none" || discountAmount === 0)
+                        ? "bg-slate-700 text-white border border-slate-500 shadow-xs"
+                        : "bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50"
+                    }`}
+                  >
+                    None
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsCustomDiscountOpen(!isCustomDiscountOpen)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                      isCustomDiscountOpen || (!selectedDiscountRule && discountType === "custom")
+                        ? "bg-amber-100 border border-amber-500 text-amber-900"
+                        : "bg-white border border-slate-200 text-slate-700 hover:border-amber-400 hover:bg-slate-50"
+                    }`}
+                  >
+                    Custom{discountAmount > 0 ? ` (-$${discountAmount.toFixed(2)})` : ""}
+                  </button>
+                  {discountAmount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onApplyDiscount?.("none", 0, true, null)}
+                      title="Clear Discount"
+                      className="px-1.5 py-1 rounded-lg text-[10px] text-rose-600 hover:bg-rose-50 font-black cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
               </div>
-              {discountAmount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onApplyDiscount?.("none", 0, true, null)}
-                  className="text-[11px] text-rose-400 hover:text-rose-300 font-bold hover:underline cursor-pointer"
-                >
-                  Clear Discount
-                </button>
-              )}
             </div>
 
-            {/* Quick Preset Buttons */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* None */}
-              <button
-                type="button"
-                onClick={() => onApplyDiscount?.("none", 0, true, null)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
-                  !selectedDiscountRule && (discountType === "none" || discountAmount === 0)
-                    ? "bg-slate-700 text-white border border-slate-500 shadow"
-                    : "bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 shadow-xs"
-                }`}
-              >
-                None
-              </button>
-
-              {/* Custom button */}
-              <button
-                type="button"
-                onClick={() => setIsCustomDiscountOpen(!isCustomDiscountOpen)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
-                  isCustomDiscountOpen || (!selectedDiscountRule && discountType === "custom")
-                    ? "bg-amber-600/30 border border-amber-500 text-amber-300"
-                    : "bg-white border border-slate-200 text-slate-700 hover:border-amber-400 hover:bg-slate-50 shadow-xs"
-                }`}
-              >
-                Custom
-              </button>
-            </div>
-
-            {/* Custom Drawer */}
+            {/* Custom Discount Drawer */}
             {isCustomDiscountOpen && (
               <div className="flex items-center gap-2 mt-2 pt-2 border-t border-slate-200/60 animate-in fade-in duration-100">
-                <span className="text-xs text-slate-500 font-bold">Custom Value:</span>
+                <span className="text-[11px] text-slate-500 font-bold">Custom Value:</span>
                 <input
                   type="number"
                   inputMode="numeric"
                   value={customDiscountVal}
                   onChange={(e) => setCustomDiscountVal(sanitizeNumericInput(e.target.value))}
                   placeholder="e.g. 10"
-                  className="w-24 px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:border-[#1e5c4f]"
+                  className="w-20 px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:outline-none focus:border-[#1e5c4f]"
                 />
                 <button
                   type="button"
                   onClick={() => setCustomDiscountIsPct(!customDiscountIsPct)}
-                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg text-xs font-black text-slate-800 border border-slate-300 cursor-pointer"
+                  className="px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg text-xs font-black text-slate-800 border border-slate-300 cursor-pointer"
                 >
                   {customDiscountIsPct ? "%" : "$ USD"}
                 </button>
@@ -765,7 +755,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                     const num = parseFloat(customDiscountVal) || 0;
                     onApplyDiscount?.("custom", num, customDiscountIsPct, null);
                   }}
-                  className="px-3 py-1 bg-[#1e5c4f] hover:bg-[#16473D] text-white font-black text-xs rounded-lg shadow-xs cursor-pointer active:scale-95"
+                  className="px-2.5 py-1 bg-[#1e5c4f] hover:bg-[#16473D] text-white font-black text-xs rounded-lg shadow-xs cursor-pointer active:scale-95"
                 >
                   Apply
                 </button>
@@ -776,7 +766,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
           {/* PAYMENT METHOD SELECTOR */}
           <div className="flex-shrink-0">
             {isStaffMealOrder && (
-              <div className="mb-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center justify-between gap-2 shadow-xs">
+              <div className="mb-1.5 px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center justify-between gap-2 shadow-xs">
                 <div className="text-xs font-black flex items-center gap-1.5">
                   <span>🍽️</span>
                   <span>Staff Meal Order — Credit Only (No Cash Payment)</span>
@@ -792,16 +782,16 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 )}
               </div>
             )}
-            <label className="text-[11px] font-black uppercase tracking-wider text-slate-700 mb-1.5 block">
+            <label className="text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1 block">
               Choose Payment Currency & Method:
             </label>
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-4 gap-1.5">
               <button
                 type="button"
                 disabled={isStaffMealOrder}
                 onClick={() => !isStaffMealOrder && setSelectedMethod("cash_usd")}
                 title={isStaffMealOrder ? "Cash payment is disabled for Staff Meal orders" : undefined}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
+                className={`px-2 py-1.5 rounded-xl border text-left transition-all ${
                   isStaffMealOrder
                     ? "bg-slate-100 border-slate-200 text-slate-400 opacity-45 cursor-not-allowed"
                     : selectedMethod === "cash_usd"
@@ -809,14 +799,14 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                     : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs cursor-pointer"
                 }`}
               >
-                <div className="flex items-center justify-between mb-0.5">
-                  <span className="text-base">💵</span>
-                  <span className="text-[9px] font-black uppercase text-emerald-400 bg-emerald-900/40 px-1 py-0.2 rounded">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm">💵</span>
+                  <span className="text-[9px] font-black uppercase text-emerald-400 bg-emerald-900/40 px-1 rounded">
                     USD
                   </span>
                 </div>
-                <div className="text-xs font-black truncate">Cash USD</div>
-                <div className="text-[10px] text-slate-500 font-mono">
+                <div className="text-[11px] font-black truncate leading-tight mt-0.5">Cash USD</div>
+                <div className="text-[10px] text-slate-500 font-mono leading-tight">
                   {isStaffMealOrder ? "Disabled" : `$${payableTotalUsd.toFixed(2)}`}
                 </div>
               </button>
@@ -826,7 +816,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 disabled={isStaffMealOrder}
                 onClick={() => !isStaffMealOrder && setSelectedMethod("cash_lbp")}
                 title={isStaffMealOrder ? "Cash payment is disabled for Staff Meal orders" : undefined}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
+                className={`px-2 py-1.5 rounded-xl border text-left transition-all ${
                   isStaffMealOrder
                     ? "bg-slate-100 border-slate-200 text-slate-400 opacity-45 cursor-not-allowed"
                     : selectedMethod === "cash_lbp"
@@ -834,14 +824,14 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                     : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs cursor-pointer"
                 }`}
               >
-                <div className="flex items-center justify-between mb-0.5">
-                  <span className="text-base">🇱🇧</span>
-                  <span className="text-[9px] font-black uppercase text-emerald-400 bg-emerald-900/40 px-1 py-0.2 rounded">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm">🇱🇧</span>
+                  <span className="text-[9px] font-black uppercase text-emerald-400 bg-emerald-900/40 px-1 rounded">
                     LBP
                   </span>
                 </div>
-                <div className="text-xs font-black truncate">Cash LBP</div>
-                <div className="text-[10px] text-slate-500 font-mono truncate">
+                <div className="text-[11px] font-black truncate leading-tight mt-0.5">Cash LBP</div>
+                <div className="text-[10px] text-slate-500 font-mono truncate leading-tight">
                   {isStaffMealOrder ? "Disabled" : `${totalLbp.toLocaleString()} L.L.`}
                 </div>
               </button>
@@ -851,7 +841,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 disabled={isStaffMealOrder}
                 onClick={() => !isStaffMealOrder && setSelectedMethod("whish")}
                 title={isStaffMealOrder ? "Only Credit (On Account) is allowed for Staff Meal orders" : undefined}
-                className={`p-2.5 rounded-xl border text-left transition-all ${
+                className={`px-2 py-1.5 rounded-xl border text-left transition-all ${
                   isStaffMealOrder
                     ? "bg-slate-100 border-slate-200 text-slate-400 opacity-45 cursor-not-allowed"
                     : selectedMethod === "whish"
@@ -859,14 +849,14 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                     : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs cursor-pointer"
                 }`}
               >
-                <div className="flex items-center justify-between mb-0.5">
-                  <span className="text-base">🟣</span>
-                  <span className="text-[9px] font-black uppercase text-purple-400 bg-purple-900/40 px-1 py-0.2 rounded">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm">🟣</span>
+                  <span className="text-[9px] font-black uppercase text-purple-400 bg-purple-900/40 px-1 rounded">
                     APP
                   </span>
                 </div>
-                <div className="text-xs font-black truncate">Whish</div>
-                <div className="text-[10px] text-slate-500 font-mono">
+                <div className="text-[11px] font-black truncate leading-tight mt-0.5">Whish</div>
+                <div className="text-[10px] text-slate-500 font-mono leading-tight">
                   {isStaffMealOrder ? "Disabled" : "Transfer"}
                 </div>
               </button>
@@ -874,20 +864,20 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedMethod("on_account")}
-                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                className={`px-2 py-1.5 rounded-xl border text-left transition-all cursor-pointer ${
                   selectedMethod === "on_account"
                     ? "bg-amber-50 border-amber-600 text-amber-900 shadow-xs ring-2 ring-amber-500/20"
                     : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-xs"
                 }`}
               >
-                <div className="flex items-center justify-between mb-0.5">
-                  <span className="text-base">📋</span>
-                  <span className="text-[9px] font-black uppercase text-amber-400 bg-amber-900/40 px-1 py-0.2 rounded">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm">📋</span>
+                  <span className="text-[9px] font-black uppercase text-amber-400 bg-amber-900/40 px-1 rounded">
                     CREDIT
                   </span>
                 </div>
-                <div className="text-xs font-black truncate">On Account</div>
-                <div className="text-[10px] text-slate-500 font-mono">
+                <div className="text-[11px] font-black truncate leading-tight mt-0.5">On Account</div>
+                <div className="text-[10px] text-slate-500 font-mono leading-tight">
                   {isStaffMealOrder ? "Staff Meal" : "Client"}
                 </div>
               </button>
@@ -895,19 +885,19 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
           </div>
 
           {/* CASH TENDER / CLIENT CREDIT / EXACT CHARGE */}
-          <div className="space-y-3">
+          <div className="space-y-2">
           {["cash_usd", "cash_lbp"].includes(selectedMethod) ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs">
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-2.5 sm:p-3 shadow-xs">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                 {/* LEFT SIDE: Input, Presets, and Live Change Box */}
-                <div className="md:col-span-7 space-y-3.5 flex flex-col justify-between">
+                <div className="md:col-span-7 space-y-2 flex flex-col justify-between">
                   {/* Tender Input */}
                   <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-xs font-black text-slate-700">
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-[11px] font-black text-slate-700">
                         Cash Tendered ({selectedMethod === "cash_usd" ? "USD $" : "LBP L.L."})
                       </span>
-                      <span className="text-[11px] text-slate-500">
+                      <span className="text-[10px] text-slate-500">
                         {selectedMethod === "cash_usd" ? "Handed in USD" : "Handed in LBP"}
                       </span>
                     </div>
@@ -915,7 +905,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                     <div className="relative">
                       <input
                         type="number"
-                  inputMode="numeric"
+                        inputMode="numeric"
                         step={selectedMethod === "cash_usd" ? "0.01" : "5000"}
                         aria-label="Cash Tendered"
                         min="0"
@@ -924,46 +914,63 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                         onChange={(e) => setTenderInput(sanitizeNumericInput(e.target.value))}
                         placeholder="0"
                         disabled={isSubmitting}
-                        className="w-full bg-slate-50 border border-slate-300 text-slate-900 text-2xl font-mono font-black shadow-inner pl-12 pr-3 py-2.5 rounded-xl text-right focus:border-pos-primary focus:outline-none"
+                        className="w-full bg-slate-50 border border-slate-300 text-slate-900 text-lg font-mono font-black shadow-inner pl-11 pr-2.5 py-1.5 rounded-xl text-right focus:border-pos-primary focus:outline-none"
                       />
-                      <span className="absolute left-3.5 top-3 text-xs text-slate-500 font-black">
+                      <span className="absolute left-3 top-2 text-[11px] text-slate-500 font-black">
                         {selectedMethod === "cash_usd" ? "USD $" : "LBP"}
                       </span>
                     </div>
                   </div>
 
+                  {/* Cash Returned Input + Return change in USD & Quick Bill Presets on same row */}
                   <div>
-                    <label htmlFor="cash-returned-usd" className="text-xs font-black text-slate-700 block mb-1.5">Cash Returned (USD $)</label>
-                    <input id="cash-returned-usd" type="number" inputMode="decimal" min="0" step="0.01"
-                      value={returnedUsdInput} onChange={e => setReturnedUsdInput(sanitizeNumericInput(e.target.value))}
-                      placeholder="0.00"
-                      onFocus={e => { setCashInputTarget('returned'); e.target.select(); }} disabled={isSubmitting}
-                      aria-invalid={!splitChange.valid} aria-describedby="cash-returned-result"
-                      className="w-full bg-slate-50 border border-slate-300 text-slate-900 text-2xl font-mono font-black shadow-inner px-3 py-2.5 rounded-xl text-right focus:border-pos-primary focus:outline-none" />
-                    <div id="cash-returned-result" role="status" aria-live="polite" className="mt-2 text-sm font-bold text-emerald-700">
-                      {!splitChange.valid ? <span className="text-rose-300">{splitChange.error}</span>
-                        : <span>Also return <strong>{splitChange.remainingLbp.toLocaleString()} LBP</strong></span>}
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="cash-returned-usd" className="text-[11px] font-black text-slate-700">
+                        Cash Returned (USD $)
+                      </label>
+                      <div id="cash-returned-result" role="status" aria-live="polite" className="text-[11px] font-bold text-emerald-700">
+                        {!splitChange.valid ? <span className="text-rose-500">{splitChange.error}</span>
+                          : <span>Also return <strong>{splitChange.remainingLbp.toLocaleString()} LBP</strong></span>}
+                      </div>
                     </div>
-                    <p className="mt-1 text-[11px] text-slate-500">Enter the dollars you give back. The rest is calculated in LBP at {rate.toLocaleString()} LBP / $1.</p>
-                    <button type="button" disabled={isSubmitting} onClick={() => {
-                      const amt = Math.floor((selectedMethod === 'cash_lbp' ? changeDueUsdFromLbp : changeDueUsd) * 100 + 0.000001) / 100;
-                      setReturnedUsdInput(amt > 0 ? String(amt) : '');
-                    }}
-                      className="mt-2 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-bold text-slate-700 shadow-xs cursor-pointer">Return change in USD</button>
-                  </div>
+                    <input
+                      id="cash-returned-usd"
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="0.01"
+                      value={returnedUsdInput}
+                      onChange={e => setReturnedUsdInput(sanitizeNumericInput(e.target.value))}
+                      placeholder="0.00"
+                      onFocus={e => { setCashInputTarget('returned'); e.target.select(); }}
+                      disabled={isSubmitting}
+                      aria-invalid={!splitChange.valid}
+                      aria-describedby="cash-returned-result"
+                      className="w-full bg-slate-50 border border-slate-300 text-slate-900 text-lg font-mono font-black shadow-inner px-2.5 py-1.5 rounded-xl text-right focus:border-pos-primary focus:outline-none"
+                    />
+                    <p className="mt-0.5 text-[10px] text-slate-500 leading-tight">
+                      Dollars given back; remainder in LBP at {rate.toLocaleString()} LBP / $1.
+                    </p>
 
-                  {/* Quick Presets */}
-                  <div>
-                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1.5">
-                      Quick Bill Presets:
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
+                    {/* Return change in USD + Quick Bill Presets side-by-side */}
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => {
+                          const amt = Math.floor((selectedMethod === 'cash_lbp' ? changeDueUsdFromLbp : changeDueUsd) * 100 + 0.000001) / 100;
+                          setReturnedUsdInput(amt > 0 ? String(amt) : '');
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[11px] font-bold text-slate-700 shadow-xs cursor-pointer shrink-0"
+                      >
+                        Return change in USD
+                      </button>
                       {(selectedMethod === "cash_usd" ? usdPresets : lbpPresets).map((preset, idx) => (
                         <button
                           key={idx}
                           type="button"
                           onClick={() => { setCashInputTarget('tender'); setReturnedUsdInput(''); setTenderInput(String(preset)); }}
-                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-xs font-black text-slate-800 shadow-xs transition active:scale-95 cursor-pointer"
+                          className="px-2 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-[11px] font-black text-slate-800 shadow-xs transition active:scale-95 cursor-pointer"
                         >
                           {idx === 0 ? "Exact " : ""}
                           {selectedMethod === "cash_usd"
@@ -977,55 +984,55 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                   {/* LIVE CHANGE DUE / REMAINING BOX */}
                   {selectedMethod === "cash_usd" ? (
                     isUsdCovered ? (
-                      <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-1 animate-fade-in shadow-xs">
-                        <span className="text-[11px] font-black uppercase text-emerald-800 tracking-wider block">
+                      <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-center animate-fade-in shadow-xs">
+                        <span className="text-[10px] font-black uppercase text-emerald-800 tracking-wider block">
                           💵 CHANGE DUE TO CUSTOMER
                         </span>
-                        <div className="text-3xl font-black text-[#1e5c4f] font-mono">
+                        <div className="text-2xl font-black text-[#1e5c4f] font-mono leading-tight">
                           ${changeDueUsd.toFixed(2)} USD
                         </div>
                         {changeDueUsd > 0 && (
-                          <div className="text-xs font-bold text-emerald-700">
-                            ≈ {changeDueLbpFromUsd.toLocaleString()} LBP (if returning in Lebanese Pounds)
+                          <div className="text-[11px] font-bold text-emerald-700">
+                            ≈ {changeDueLbpFromUsd.toLocaleString()} LBP
                           </div>
                         )}
                       </div>
                     ) : (
-                      <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-center space-y-0.5 animate-fade-in shadow-xs">
-                        <span className="text-[11px] font-black uppercase text-rose-800 tracking-wider block">
+                      <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-center animate-fade-in shadow-xs">
+                        <span className="text-[10px] font-black uppercase text-rose-800 tracking-wider block">
                           ⚠️ SHORTAGE / REMAINING DUE
                         </span>
-                        <div className="text-2xl font-black text-rose-700 font-mono">
+                        <div className="text-xl font-black text-rose-700 font-mono leading-tight">
                           ${remainingUsd.toFixed(2)} USD
                         </div>
-                        <div className="text-[11px] text-rose-700 font-medium">
+                        <div className="text-[10px] text-rose-700 font-medium">
                           ≈ {remainingLbpFromUsd.toLocaleString()} LBP still needed
                         </div>
                       </div>
                     )
                   ) : isLbpCovered ? (
-                    <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-1 animate-fade-in shadow-xs">
-                      <span className="text-[11px] font-black uppercase text-emerald-800 tracking-wider block">
+                    <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-center animate-fade-in shadow-xs">
+                      <span className="text-[10px] font-black uppercase text-emerald-800 tracking-wider block">
                         🇱🇧 CHANGE DUE TO CUSTOMER
                       </span>
-                      <div className="text-3xl font-black text-[#1e5c4f] font-mono">
+                      <div className="text-2xl font-black text-[#1e5c4f] font-mono leading-tight">
                         {changeDueLbp.toLocaleString()} LBP
                       </div>
                       {changeDueLbp > 0 && (
-                        <div className="text-xs font-bold text-emerald-700">
-                          ≈ ${changeDueUsdFromLbp.toFixed(2)} USD (if returning in Dollars)
+                        <div className="text-[11px] font-bold text-emerald-700">
+                          ≈ ${changeDueUsdFromLbp.toFixed(2)} USD
                         </div>
                       )}
                     </div>
                   ) : (
-                    <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-center space-y-0.5 animate-fade-in shadow-xs">
-                      <span className="text-[11px] font-black uppercase text-rose-800 tracking-wider block">
+                    <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-center animate-fade-in shadow-xs">
+                      <span className="text-[10px] font-black uppercase text-rose-800 tracking-wider block">
                         ⚠️ SHORTAGE / REMAINING DUE
                       </span>
-                      <div className="text-2xl font-black text-rose-700 font-mono">
+                      <div className="text-xl font-black text-rose-700 font-mono leading-tight">
                         {remainingLbp.toLocaleString()} LBP
                       </div>
-                      <div className="text-[11px] text-rose-700 font-medium">
+                      <div className="text-[10px] text-rose-700 font-medium">
                         ≈ ${remainingUsdFromLbp.toFixed(2)} USD still needed
                       </div>
                     </div>
@@ -1033,11 +1040,11 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 </div>
 
                 {/* RIGHT SIDE: ON-SCREEN NUMPAD FOR TOUCH TERMINALS */}
-                <div className="md:col-span-5 flex flex-col justify-center border-t md:border-t-0 md:border-l border-slate-200 pt-3 md:pt-0 md:pl-4">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-2 text-center md:text-left">
+                <div className="md:col-span-5 flex flex-col justify-center border-t md:border-t-0 md:border-l border-slate-200 pt-2 md:pt-0 md:pl-3">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block mb-1.5 text-center md:text-left">
                     Touch Numpad
                   </span>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1">
                     {["1", "2", "3", "4", "5", "6", "7", "8", "9", selectedMethod === "cash_usd" ? "." : "00", "0", "⌫"].map((btn, idx) => {
                       const isBackspace = btn === "⌫";
                       return (
@@ -1048,7 +1055,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                             if (isBackspace) handleNumpadPress("BACKSPACE");
                             else handleNumpadPress(btn);
                           }}
-                          className={`h-11 rounded-lg font-black text-base transition active:scale-95 flex items-center justify-center cursor-pointer ${
+                          className={`h-9 rounded-lg font-black text-sm transition active:scale-95 flex items-center justify-center cursor-pointer ${
                             isBackspace
                               ? "bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-600 border border-slate-200"
                               : "bg-white hover:bg-slate-50 text-slate-900 border border-slate-200 shadow-xs"
@@ -1059,12 +1066,12 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                       );
                     })}
                   </div>
-                  <div className="text-center text-xs text-slate-500 mt-2">Keypad: {cashInputTarget === 'returned' ? 'Cash Returned (USD)' : 'Cash Tendered'}</div>
-                  <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+                  <div className="text-center text-[11px] text-slate-500 mt-1.5">Keypad: {cashInputTarget === 'returned' ? 'Cash Returned (USD)' : 'Cash Tendered'}</div>
+                  <div className="grid grid-cols-2 gap-1 mt-1">
                     <button
                       type="button"
                       onClick={() => handleNumpadPress("CLEAR")}
-                      className="h-10 rounded-xl font-black text-xs bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition active:scale-95 flex items-center justify-center cursor-pointer shadow-xs"
+                      className="h-8 rounded-lg font-black text-xs bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition active:scale-95 flex items-center justify-center cursor-pointer shadow-xs"
                     >
                       CLEAR
                     </button>
@@ -1079,7 +1086,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                           setTenderInput(String(totalLbp));
                         }
                       }}
-                      className="h-10 rounded-xl font-black text-xs bg-emerald-50 hover:bg-emerald-100 text-[#1e5c4f] border border-emerald-200 transition active:scale-95 flex items-center justify-center cursor-pointer shadow-xs"
+                      className="h-8 rounded-lg font-black text-xs bg-emerald-50 hover:bg-emerald-100 text-[#1e5c4f] border border-emerald-200 transition active:scale-95 flex items-center justify-center cursor-pointer shadow-xs"
                     >
                       EXACT
                     </button>
@@ -1444,12 +1451,12 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
       </div>
 
       {/* MODAL ACTION FOOTER */}
-      <div className="p-4 bg-white border-t border-slate-200 flex items-center justify-between gap-3 flex-shrink-0 shadow-xs">
+      <div className="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center justify-between gap-2.5 flex-shrink-0 shadow-xs">
         <button
           type="button"
           onClick={onClose}
           disabled={isSubmitting}
-          className="px-4 py-3 rounded-xl text-xs font-extrabold text-slate-700 bg-slate-100 hover:bg-slate-200 transition active:scale-95 cursor-pointer"
+          className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold text-slate-700 bg-slate-100 hover:bg-slate-200 transition active:scale-95 cursor-pointer"
         >
           Cancel / Back
         </button>
@@ -1466,7 +1473,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
               await onPrintBill();
               onClose();
             }}
-            className={`px-4 py-3 rounded-xl text-xs font-black transition active:scale-95 flex items-center gap-1.5 shadow-md ${
+            className={`px-3.5 py-2.5 rounded-xl text-xs font-black transition active:scale-95 flex items-center gap-1.5 shadow-md ${
               isShiftOpen === false
                 ? "bg-white text-slate-500 border border-slate-200 opacity-40 cursor-not-allowed"
                 : "text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 shadow-xs cursor-pointer"
@@ -1481,7 +1488,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
             <button
               type="button"
               onClick={onShowDigitalReceipt}
-              className="py-3.5 px-4 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 bg-[#1e5c4f] hover:bg-[#174a3f] text-white border border-emerald-500/40 shadow-md cursor-pointer shrink-0"
+              className="py-2.5 px-3.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 bg-[#1e5c4f] hover:bg-[#174a3f] text-white border border-emerald-500/40 shadow-md cursor-pointer shrink-0"
               title="Display unpaid bill QR code for customer loyalty check-in & redemption"
             >
               <span>📱</span>
@@ -1493,7 +1500,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
             type="button"
             onClick={handleConfirm}
             disabled={!canConfirm || isShiftOpen === false}
-            className={`flex-1 py-3.5 px-4 rounded-xl text-sm font-black flex items-center justify-center gap-2 transition-all shadow-xl ${
+            className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-black flex items-center justify-center gap-2 transition-all shadow-xl ${
               !canConfirm || isShiftOpen === false
                 ? "bg-slate-800 text-slate-500 border border-slate-700 opacity-50 cursor-not-allowed"
                 : selectedMethod === "on_account"
