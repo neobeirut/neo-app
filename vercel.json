@@ -39,7 +39,7 @@
     { "src": "^/api/ai/orchestrate(/.*)?$", "dest": "/api/ai/orchestrate.js" },
     { "src": "^/api/ai/extract-invoice(/.*)?$", "dest": "/api/ai/orchestrate.js?__action=extract-invoice" },
     { "src": "^/api/replenishment-ai(/.*)?$", "dest": "/api/replenishment-ai.js" },
-    { "src": "^/api/attendance-extra-hours-notify(/.*)?$", "dest": "/api/attendance-extra-hours-notify.js" },
+    { "src": "^/api/attendance-extra-hours-notify(/.*)?$", "dest": "/api/ai/orchestrate.js?__action=attendance-extra-hours-notify" },
     { "src": "^/\\.well-known/apple-app-site-association$", "dest": "/.well-known/apple-app-site-association", "headers": { "Content-Type": "application/json" } },
     { "src": "^/\\.well-known/assetlinks\\.json$", "dest": "/.well-known/assetlinks.json", "headers": { "Content-Type": "application/json" } },
     { "src": "^/api/mobile(?:/(.*))?$", "dest": "/api/mobile/index?__path=$1" },
