@@ -114,6 +114,8 @@ export function computePayrollFromAnalysis({
     let actualHours = 0;
     let totalRegHours = 0;
     let totalOtHours = 0;
+    let totalApprovedExtraHours = 0;
+    let hasReviewedExtraHours = false;
     let workedDays = 0;
     let absentDays = 0;
     let vacationDays = 0;
@@ -127,6 +129,12 @@ export function computePayrollFromAnalysis({
       actualHours += r.actual_hours;
       totalRegHours += Math.min(r.scheduled_hours, r.actual_hours);
       totalOtHours += r.overtime_hours;
+      if (r.extra_hours_status && r.extra_hours_status !== 'none') {
+        totalApprovedExtraHours += r.approved_extra_hours || 0;
+        if (r.extra_hours_status === 'approved' || r.extra_hours_status === 'partial' || r.extra_hours_status === 'rejected') {
+          hasReviewedExtraHours = true;
+        }
+      }
 
       const shiftNameLower = (r.scheduled_shift_name || '').toLowerCase();
       const assignType = (r.raw_schedule?.assignment_type || '').toLowerCase();
@@ -147,6 +155,8 @@ export function computePayrollFromAnalysis({
     actualHours = Math.round(actualHours * 100) / 100;
     totalRegHours = Math.round(totalRegHours * 100) / 100;
     totalOtHours = Math.round(totalOtHours * 100) / 100;
+    totalApprovedExtraHours = Math.round(totalApprovedExtraHours * 100) / 100;
+    const defaultApprovedOvertime = hasReviewedExtraHours ? totalApprovedExtraHours : totalOtHours;
 
     let regularPay = 0;
     let overtimePay = 0;
@@ -199,9 +209,9 @@ export function computePayrollFromAnalysis({
       system_allowances: systemAllowances,
       estimated_payroll: estimatedPayroll,
 
-      // Default Manager Overrides (initialized to estimated values)
+      // Default Manager Overrides (initialized to estimated values; respects reviewed extra hours)
       approved_hours: totalRegHours,
-      approved_overtime: totalOtHours,
+      approved_overtime: defaultApprovedOvertime,
       bonus: 0,
       deductions: systemDeductions,
       transportation_daily_rate: transDailyRate,

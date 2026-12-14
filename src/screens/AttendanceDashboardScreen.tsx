@@ -9,8 +9,13 @@ import LaborIntelligenceView from '../components/attendance/LaborIntelligenceVie
 import AuditTooltip from '../components/attendance/AuditTooltip';
 import { 
   Loader2, Clock, MapPin, Smartphone, RefreshCw, 
-  Trash2, Edit, Plus, Search, CheckCircle, ChevronDown, ChevronUp
+  Trash2, Edit, Plus, Search, CheckCircle, ChevronDown, ChevronUp, CheckCircle2, Ban
 } from 'lucide-react';
+import {
+  calculateExtraHoursBreakdown,
+  deriveExtraHoursOverallStatus,
+  type ExtraHoursSegmentStatus
+} from '../utils/attendanceAnalysis';
 import * as XLSX from 'xlsx';
 
 const isEmployeeActive = (emp: any): boolean => {
@@ -38,6 +43,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
 
   // Data State
   const [attendanceLogs, setAttendanceLogs] = useState<any[]>([]);
+  const [schedules, setSchedules] = useState<any[]>([]);
   const [employees, setEmployees] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
 
@@ -62,6 +68,11 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
   const [formPunchOut, setFormPunchOut] = useState('');
   const [formPunchInNotes, setFormPunchInNotes] = useState('');
   const [formPunchOutNotes, setFormPunchOutNotes] = useState('');
+  const [formBeforeStatus, setFormBeforeStatus] = useState<ExtraHoursSegmentStatus>('none');
+  const [formAfterStatus, setFormAfterStatus] = useState<ExtraHoursSegmentStatus>('none');
+  const [formApprovedBefore, setFormApprovedBefore] = useState<string>('0');
+  const [formApprovedAfter, setFormApprovedAfter] = useState<string>('0');
+  const [formExtraReviewNotes, setFormExtraReviewNotes] = useState('');
 
   // GPS Punch State
   const [showGpsModal, setShowGpsModal] = useState(false);
@@ -165,14 +176,25 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
 
   const loadAttendanceLogs = async () => {
     setRefreshing(true);
-    const res = await api.getAttendanceLogs({
-      employee_id: filterEmployee,
-      branch: filterBranch,
-      startDate: filterStartDate ? new Date(filterStartDate).toISOString() : undefined,
-      endDate: filterEndDate ? new Date(filterEndDate + 'T23:59:59').toISOString() : undefined
-    });
+    const [res, schedRes] = await Promise.all([
+      api.getAttendanceLogs({
+        employee_id: filterEmployee,
+        branch: filterBranch,
+        startDate: filterStartDate ? new Date(filterStartDate).toISOString() : undefined,
+        endDate: filterEndDate ? new Date(filterEndDate + 'T23:59:59').toISOString() : undefined
+      }),
+      api.getEmployeeSchedules({
+        employee_id: filterEmployee,
+        branch: filterBranch,
+        startDate: filterStartDate || undefined,
+        endDate: filterEndDate || undefined
+      })
+    ]);
     if (res.success) {
       setAttendanceLogs(res.data || []);
+    }
+    if (schedRes.success) {
+      setSchedules(schedRes.data || []);
     }
     setRefreshing(false);
   };
@@ -245,6 +267,75 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
     return attendanceLogs.filter(log => !log.punch_out && (!log.employees || isEmployeeActive(log.employees)));
   }, [attendanceLogs]);
 
+  // Lookup map for scheduled work shifts by employee_id + YYYY-MM-DD
+  const scheduleLookupMap = useMemo(() => {
+    const map = new Map<string, any>();
+    (schedules || []).forEach((s: any) => {
+      if (s.assignment_type === 'shift' && s.employee_id && s.date) {
+        map.set(`${s.employee_id}_${s.date}`, s);
+      }
+    });
+    return map;
+  }, [schedules]);
+
+  const resolveLogExtraHours = (log: any) => {
+    const inDate = log.punch_in ? new Date(log.punch_in) : null;
+    const shiftDate =
+      inDate && !isNaN(inDate.getTime())
+        ? `${inDate.getFullYear()}-${String(inDate.getMonth() + 1).padStart(2, '0')}-${String(inDate.getDate()).padStart(2, '0')}`
+        : null;
+    const sched = shiftDate ? scheduleLookupMap.get(`${log.employee_id}_${shiftDate}`) : null;
+    const schedStart = sched?.start_time || log.scheduled_start_time || null;
+    const schedEnd = sched?.end_time || log.scheduled_end_time || null;
+
+    const breakdown = calculateExtraHoursBreakdown({
+      punchInIso: log.punch_in,
+      punchOutIso: log.punch_out,
+      scheduledStart: schedStart,
+      scheduledEnd: schedEnd,
+      shiftDate
+    });
+
+    const extraBefore =
+      log.extra_hours_before !== undefined && log.extra_hours_before !== null && Number(log.extra_hours_before) > 0
+        ? Number(log.extra_hours_before)
+        : breakdown.extra_hours_before;
+    const extraAfter =
+      log.extra_hours_after !== undefined && log.extra_hours_after !== null && Number(log.extra_hours_after) > 0
+        ? Number(log.extra_hours_after)
+        : breakdown.extra_hours_after;
+    const extraTotal = Math.round((extraBefore + extraAfter) * 100) / 100;
+
+    const beforeStatus: ExtraHoursSegmentStatus =
+      extraBefore <= 0 ? 'none' : log.extra_hours_before_status && log.extra_hours_before_status !== 'none' ? log.extra_hours_before_status : 'pending';
+    const afterStatus: ExtraHoursSegmentStatus =
+      extraAfter <= 0 ? 'none' : log.extra_hours_after_status && log.extra_hours_after_status !== 'none' ? log.extra_hours_after_status : 'pending';
+    const overallStatus = deriveExtraHoursOverallStatus(beforeStatus, afterStatus, extraTotal);
+
+    const approvedBefore = beforeStatus === 'approved' ? Number(log.approved_extra_hours_before ?? extraBefore) : 0;
+    const approvedAfter = afterStatus === 'approved' ? Number(log.approved_extra_hours_after ?? extraAfter) : 0;
+    const approvedTotal = Math.round((approvedBefore + approvedAfter) * 100) / 100;
+
+    return {
+      shiftDate,
+      schedStart,
+      schedEnd,
+      schedName: sched?.shift_name || null,
+      extraBefore,
+      extraMinsBefore: breakdown.extra_mins_before,
+      extraAfter,
+      extraMinsAfter: breakdown.extra_mins_after,
+      extraTotal,
+      beforeStatus,
+      afterStatus,
+      overallStatus,
+      approvedBefore,
+      approvedAfter,
+      approvedTotal,
+      isUnscheduled: breakdown.is_unscheduled
+    };
+  };
+
   // Derived state: grouped timesheets for expandable accordion view
   const groupedTimesheets = useMemo(() => {
     const groups: Record<string, {
@@ -253,6 +344,8 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
       totalContractHours: number;
       totalActualHours: number;
       totalEarnings: number;
+      totalApprovedExtraHours: number;
+      pendingExtraCount: number;
     }> = {};
 
     attendanceLogs.forEach(log => {
@@ -266,7 +359,9 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
           logs: [],
           totalContractHours: 0,
           totalActualHours: 0,
-          totalEarnings: 0
+          totalEarnings: 0,
+          totalApprovedExtraHours: 0,
+          pendingExtraCount: 0
         };
       }
 
@@ -284,18 +379,24 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
 
       // Calculate earnings for this punch
       const shiftEarnings = actualHours * wage;
+      const extraInfo = resolveLogExtraHours(log);
 
       groups[empId].logs.push({
         ...log,
         computedWage: wage,
         contractHours,
         actualHours,
-        shiftEarnings
+        shiftEarnings,
+        extraInfo
       });
 
       groups[empId].totalContractHours += contractHours;
       groups[empId].totalActualHours += actualHours;
       groups[empId].totalEarnings += shiftEarnings;
+      groups[empId].totalApprovedExtraHours += extraInfo.approvedTotal;
+      if (extraInfo.overallStatus === 'pending' || extraInfo.overallStatus === 'partial') {
+        groups[empId].pendingExtraCount += 1;
+      }
     });
 
     // Return as array sorted by employee first name
@@ -304,7 +405,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
       const nameB = `${b.employee.first_name || ''} ${b.employee.last_name || ''}`.toLowerCase();
       return nameA.localeCompare(nameB);
     });
-  }, [attendanceLogs]);
+  }, [attendanceLogs, scheduleLookupMap]);
 
   const toggleEmployeeExpanded = (employeeId: string) => {
     setExpandedEmployees(prev => ({
@@ -363,16 +464,53 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
     }
   };
 
+  const toLocalDateTimeInput = (isoStr: string | null | undefined) => {
+    if (!isoStr) return '';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return '';
+    const offset = d.getTimezoneOffset() * 60000;
+    return new Date(d.getTime() - offset).toISOString().slice(0, 16);
+  };
+
   const openEditModal = (log: any) => {
-    setSelectedLog(log);
+    const extraInfo = log.extraInfo || resolveLogExtraHours(log);
+    setSelectedLog({ ...log, extraInfo });
     setFormBranch(log.branch || '');
-    // Format timestamp for datetime-local input
-    setFormPunchIn(log.punch_in ? new Date(log.punch_in).toISOString().slice(0, 16) : '');
-    setFormPunchOut(log.punch_out ? new Date(log.punch_out).toISOString().slice(0, 16) : '');
+    // Format timestamp for datetime-local input in local timezone
+    setFormPunchIn(toLocalDateTimeInput(log.punch_in));
+    setFormPunchOut(toLocalDateTimeInput(log.punch_out));
     setFormPunchInNotes(log.punch_in_notes || '');
     setFormPunchOutNotes(log.punch_out_notes || '');
+    setFormBeforeStatus(extraInfo.beforeStatus);
+    setFormAfterStatus(extraInfo.afterStatus);
+    setFormApprovedBefore(String(extraInfo.beforeStatus === 'approved' ? extraInfo.approvedBefore : extraInfo.extraBefore || 0));
+    setFormApprovedAfter(String(extraInfo.afterStatus === 'approved' ? extraInfo.approvedAfter : extraInfo.extraAfter || 0));
+    setFormExtraReviewNotes(log.extra_hours_review_notes || '');
     setShowEditModal(true);
   };
+
+  const editLiveExtraBreakdown = useMemo(() => {
+    if (!selectedLog) {
+      return {
+        extra_hours_before: 0,
+        extra_mins_before: 0,
+        extra_hours_after: 0,
+        extra_mins_after: 0,
+        extra_hours_total: 0,
+        is_unscheduled: false
+      };
+    }
+    const extraInfo = selectedLog.extraInfo || resolveLogExtraHours(selectedLog);
+    const inIso = formPunchIn ? new Date(formPunchIn).toISOString() : null;
+    const outIso = formPunchOut ? new Date(formPunchOut).toISOString() : null;
+    return calculateExtraHoursBreakdown({
+      punchInIso: inIso,
+      punchOutIso: outIso,
+      scheduledStart: extraInfo.schedStart,
+      scheduledEnd: extraInfo.schedEnd,
+      shiftDate: extraInfo.shiftDate
+    });
+  }, [selectedLog, formPunchIn, formPunchOut, scheduleLookupMap]);
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -422,8 +560,20 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
     const managerName = user?.name || user?.email || 'Store Manager';
     const auditReason = `Punch timestamp updated by ${managerName} on ${new Date().toLocaleString()}`;
 
+    const effBeforeStatus: ExtraHoursSegmentStatus =
+      editLiveExtraBreakdown.extra_hours_before > 0 ? (formBeforeStatus === 'none' ? 'pending' : formBeforeStatus) : 'none';
+    const effAfterStatus: ExtraHoursSegmentStatus =
+      editLiveExtraBreakdown.extra_hours_after > 0 ? (formAfterStatus === 'none' ? 'pending' : formAfterStatus) : 'none';
+    const approvedBeforeVal = effBeforeStatus === 'approved' ? Math.max(0, parseFloat(formApprovedBefore) || 0) : 0;
+    const approvedAfterVal = effAfterStatus === 'approved' ? Math.max(0, parseFloat(formApprovedAfter) || 0) : 0;
+    const approvedTotalVal = Math.round((approvedBeforeVal + approvedAfterVal) * 100) / 100;
+    const overallExtraStatus = deriveExtraHoursOverallStatus(effBeforeStatus, effAfterStatus, editLiveExtraBreakdown.extra_hours_total);
+    const hasReviewDecision =
+      effBeforeStatus === 'approved' || effBeforeStatus === 'rejected' || effAfterStatus === 'approved' || effAfterStatus === 'rejected';
+
     const updatedLog = {
       id: selectedLog.id,
+      employee_id: selectedLog.employee_id,
       branch: formBranch,
       punch_in: new Date(formPunchIn).toISOString(),
       punch_out: formPunchOut ? new Date(formPunchOut).toISOString() : null,
@@ -431,11 +581,56 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
       punch_out_notes: finalPunchOutNotes,
       modified_by: managerName,
       modified_at: new Date().toISOString(),
-      modification_reason: auditReason
+      modification_reason: auditReason,
+      scheduled_start_time: selectedLog.extraInfo?.schedStart || null,
+      scheduled_end_time: selectedLog.extraInfo?.schedEnd || null,
+      extra_hours_before: editLiveExtraBreakdown.extra_hours_before,
+      extra_hours_after: editLiveExtraBreakdown.extra_hours_after,
+      extra_hours_total: editLiveExtraBreakdown.extra_hours_total,
+      extra_hours_before_status: effBeforeStatus,
+      extra_hours_after_status: effAfterStatus,
+      extra_hours_status: overallExtraStatus,
+      approved_extra_hours_before: approvedBeforeVal,
+      approved_extra_hours_after: approvedAfterVal,
+      approved_extra_hours: approvedTotalVal,
+      ...(hasReviewDecision
+        ? {
+            extra_hours_reviewed_by: managerName,
+            extra_hours_reviewed_at: new Date().toISOString(),
+            extra_hours_review_notes: formExtraReviewNotes.trim() || null
+          }
+        : {})
     };
 
     const res = await api.saveAttendanceLog(updatedLog);
     if (res.success) {
+      const prevExtra = selectedLog.extraInfo;
+      const reviewChanged =
+        hasReviewDecision &&
+        (!prevExtra ||
+          effBeforeStatus !== prevExtra.beforeStatus ||
+          effAfterStatus !== prevExtra.afterStatus ||
+          approvedTotalVal !== prevExtra.approvedTotal);
+
+      if (reviewChanged && typeof fetch !== 'undefined') {
+        fetch('/api/attendance-extra-hours-notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'extra_hours_reviewed',
+            restaurant_id: user?.restaurant_id,
+            attendance_id: selectedLog.id,
+            employee_id: selectedLog.employee_id,
+            employee_name: empName.trim(),
+            branch: formBranch,
+            shift_date: selectedLog.extraInfo?.shiftDate || '',
+            approved_extra_hours: approvedTotalVal,
+            extra_hours_status: overallExtraStatus,
+            reviewer_name: managerName
+          })
+        }).catch(() => {});
+      }
+
       setShowEditModal(false);
       loadAttendanceLogs();
     } else {
@@ -529,17 +724,23 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
         : Math.max(0, Math.round(((new Date().getTime() - new Date(log.punch_in).getTime()) / 3600000) * 100) / 100);
 
       const shiftEarnings = actualHours * wage;
+      const extraInfo = resolveLogExtraHours(log);
 
       return {
         'Employee ID': emp.employee_id || '',
         'Employee Name': empName,
         'Position': emp.position || '',
         'Branch': log.branch || '',
+        'Scheduled Shift': extraInfo.schedStart ? `${extraInfo.schedStart} - ${extraInfo.schedEnd}` : 'Unscheduled',
         'Clock In': log.punch_in ? new Date(log.punch_in).toLocaleString() : '',
         'Clock Out': log.punch_out ? new Date(log.punch_out).toLocaleString() : 'Active Shift',
         'Hourly Wage ($/hr)': parseFloat(wage.toFixed(2)),
         'Contract Daily Hours': parseFloat(contractHours.toFixed(2)),
         'Hours Worked (Actual)': parseFloat(actualHours.toFixed(2)),
+        'Extra Hrs Before Shift': parseFloat(extraInfo.extraBefore.toFixed(2)),
+        'Extra Hrs After Shift': parseFloat(extraInfo.extraAfter.toFixed(2)),
+        'Approved Extra Hrs': parseFloat(extraInfo.approvedTotal.toFixed(2)),
+        'Extra Hrs Status': extraInfo.overallStatus,
         'Earnings ($)': parseFloat(shiftEarnings.toFixed(2)),
         'Clock In Notes': log.punch_in_notes || '',
         'Clock Out Notes': log.punch_out_notes || '',
@@ -991,6 +1192,17 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                         <span style={statValueStyle}>{group.totalActualHours.toFixed(2)} hrs</span>
                       </div>
                       <div style={statBoxStyle}>
+                        <span style={statLabelStyle}>Approved Extra</span>
+                        <span style={{ ...statValueStyle, color: '#7c3aed', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          {group.totalApprovedExtraHours.toFixed(2)} hrs
+                          {group.pendingExtraCount > 0 && (
+                            <span style={{ fontSize: '10px', padding: '2px 6px', borderRadius: '999px', backgroundColor: '#f3e8ff', color: '#6d28d9', fontWeight: 700 }}>
+                              {group.pendingExtraCount} pending
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <div style={statBoxStyle}>
                         <span style={statLabelStyle}>Actual Earnings</span>
                         <span style={{ ...statValueStyle, color: '#137333', fontWeight: 700 }}>
                           ${group.totalEarnings.toFixed(2)}
@@ -1015,6 +1227,8 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                             <th style={{ padding: '12px 16px' }}>Wage</th>
                             <th style={{ padding: '12px 16px' }}>Total (from employee data)</th>
                             <th style={{ padding: '12px 16px' }}>Total (total from In/Out)</th>
+                            <th style={{ padding: '12px 16px' }}>Extra Hrs (Before/After)</th>
+                            <th style={{ padding: '12px 16px' }}>Approved Extra</th>
                             <th style={{ padding: '12px 16px' }}>Sum</th>
                             <th style={{ padding: '12px 16px' }}>Actions</th>
                           </tr>
@@ -1039,7 +1253,20 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                                 <td style={{ padding: '12px 16px' }}>{logDateStr}</td>
                                 <td style={{ padding: '12px 16px' }}>{log.branch}</td>
                                 <td style={{ padding: '12px 16px' }}>{emp.position || '-'}</td>
-                                <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>-</td>
+                                <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>
+                                  {log.extraInfo?.schedStart ? (
+                                    <div>
+                                      <div style={{ fontWeight: 600, color: 'var(--text-main)', fontSize: '12px' }}>
+                                        {log.extraInfo.schedStart} - {log.extraInfo.schedEnd}
+                                      </div>
+                                      {log.extraInfo.schedName && (
+                                        <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>{log.extraInfo.schedName}</div>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    '-'
+                                  )}
+                                </td>
                                 <td style={{ padding: '12px 16px' }}>
                                   <div>{punchInTimeStr}</div>
                                   <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>{logDateStr}</div>
@@ -1106,6 +1333,64 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                                 </td>
                                 <td style={{ padding: '12px 16px' }}>{log.contractHours.toFixed(2)} hrs</td>
                                 <td style={{ padding: '12px 16px', fontWeight: 600 }}>{log.actualHours.toFixed(2)} hrs</td>
+                                <td style={{ padding: '12px 16px' }}>
+                                  {log.extraInfo && log.extraInfo.extraTotal > 0 ? (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '11px' }}>
+                                      {log.extraInfo.extraBefore > 0 && (
+                                        <span style={{ color: '#0369a1', fontWeight: 600 }}>Before: +{log.extraInfo.extraBefore.toFixed(2)}h</span>
+                                      )}
+                                      {log.extraInfo.extraAfter > 0 && (
+                                        <span style={{ color: '#7c3aed', fontWeight: 600 }}>After: +{log.extraInfo.extraAfter.toFixed(2)}h</span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span style={{ color: 'var(--text-muted)' }}>—</span>
+                                  )}
+                                </td>
+                                <td style={{ padding: '12px 16px' }}>
+                                  {log.extraInfo && log.extraInfo.extraTotal > 0 ? (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                                      <span style={{ fontWeight: 700, color: log.extraInfo.approvedTotal > 0 ? '#15803d' : '#64748b' }}>
+                                        {log.extraInfo.approvedTotal.toFixed(2)} hrs
+                                      </span>
+                                      <span
+                                        style={{
+                                          fontSize: '10px',
+                                          fontWeight: 700,
+                                          padding: '1px 6px',
+                                          borderRadius: '999px',
+                                          width: 'fit-content',
+                                          backgroundColor:
+                                            log.extraInfo.overallStatus === 'approved'
+                                              ? '#dcfce7'
+                                              : log.extraInfo.overallStatus === 'partial'
+                                              ? '#fef3c7'
+                                              : log.extraInfo.overallStatus === 'rejected'
+                                              ? '#fee2e2'
+                                              : '#f3e8ff',
+                                          color:
+                                            log.extraInfo.overallStatus === 'approved'
+                                              ? '#15803d'
+                                              : log.extraInfo.overallStatus === 'partial'
+                                              ? '#92400e'
+                                              : log.extraInfo.overallStatus === 'rejected'
+                                              ? '#b91c1c'
+                                              : '#6d28d9'
+                                        }}
+                                      >
+                                        {log.extraInfo.overallStatus === 'approved'
+                                          ? 'Approved'
+                                          : log.extraInfo.overallStatus === 'partial'
+                                          ? 'Partial'
+                                          : log.extraInfo.overallStatus === 'rejected'
+                                          ? 'Rejected'
+                                          : 'Pending'}
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <span style={{ color: 'var(--text-muted)' }}>0.00 hrs</span>
+                                  )}
+                                </td>
                                 <td style={{ padding: '12px 16px', fontWeight: 700, color: '#137333' }}>
                                   ${log.shiftEarnings.toFixed(2)}
                                 </td>
@@ -1140,6 +1425,8 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                             <td colSpan={8} style={{ padding: '12px 16px', textAlign: 'right' }}>Total:</td>
                             <td style={{ padding: '12px 16px' }}>{group.totalContractHours.toFixed(2)} hrs</td>
                             <td style={{ padding: '12px 16px' }}>{group.totalActualHours.toFixed(2)} hrs</td>
+                            <td style={{ padding: '12px 16px' }}></td>
+                            <td style={{ padding: '12px 16px', color: '#7c3aed' }}>{group.totalApprovedExtraHours.toFixed(2)} hrs</td>
                             <td style={{ padding: '12px 16px', color: '#137333', fontSize: '14px' }}>${group.totalEarnings.toFixed(2)}</td>
                             <td></td>
                           </tr>
@@ -1412,6 +1699,184 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                 <label style={filterLabelStyle}>Clock Out Notes</label>
                 <textarea style={{ ...filterInputStyle, height: '60px', fontFamily: 'inherit' }} value={formPunchOutNotes} onChange={e => setFormPunchOutNotes(e.target.value)} />
               </div>
+
+              {/* Extra Hours Breakdown & Separate Before/After Approval */}
+              {editLiveExtraBreakdown.extra_hours_total > 0 && (() => {
+                const effBeforeStatus: ExtraHoursSegmentStatus =
+                  editLiveExtraBreakdown.extra_hours_before > 0 ? (formBeforeStatus === 'none' ? 'pending' : formBeforeStatus) : 'none';
+                const effAfterStatus: ExtraHoursSegmentStatus =
+                  editLiveExtraBreakdown.extra_hours_after > 0 ? (formAfterStatus === 'none' ? 'pending' : formAfterStatus) : 'none';
+                const totalAppr =
+                  (effBeforeStatus === 'approved' ? Math.max(0, parseFloat(formApprovedBefore) || 0) : 0) +
+                  (effAfterStatus === 'approved' ? Math.max(0, parseFloat(formApprovedAfter) || 0) : 0);
+
+                return (
+                  <div style={{ padding: '14px', backgroundColor: '#faf5ff', border: '1px solid #d8b4fe', borderRadius: '10px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 700, color: '#5b21b6' }}>
+                        Extra Hours (Before & After Shift)
+                      </span>
+                      <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', backgroundColor: '#ede9fe', color: '#6d28d9' }}>
+                        Approved: {totalAppr.toFixed(2)}h / {editLiveExtraBreakdown.extra_hours_total.toFixed(2)}h
+                      </span>
+                    </div>
+
+                    {/* Before Shift */}
+                    <div style={{ padding: '8px 10px', backgroundColor: 'white', border: '1px solid #e9d5ff', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <div>
+                        <div style={{ fontSize: '12px', fontWeight: 700, color: '#1e293b' }}>Before Shift</div>
+                        <div style={{ fontSize: '11px', color: '#64748b' }}>
+                          {editLiveExtraBreakdown.extra_hours_before > 0
+                            ? `+${editLiveExtraBreakdown.extra_hours_before.toFixed(2)}h (${editLiveExtraBreakdown.extra_mins_before}m early)`
+                            : 'None'}
+                        </div>
+                      </div>
+                      {editLiveExtraBreakdown.extra_hours_before > 0 && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0"
+                            max="24"
+                            value={formApprovedBefore}
+                            onChange={(e) => {
+                              setFormApprovedBefore(e.target.value);
+                              setFormBeforeStatus('approved');
+                            }}
+                            style={{ width: '66px', padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!parseFloat(formApprovedBefore)) setFormApprovedBefore(String(editLiveExtraBreakdown.extra_hours_before));
+                              setFormBeforeStatus('approved');
+                            }}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: '6px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              border: effBeforeStatus === 'approved' ? '1px solid #16a34a' : '1px solid #cbd5e1',
+                              backgroundColor: effBeforeStatus === 'approved' ? '#dcfce7' : 'white',
+                              color: effBeforeStatus === 'approved' ? '#15803d' : '#475569'
+                            }}
+                          >
+                            <CheckCircle2 size={12} /> Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormBeforeStatus('rejected');
+                              setFormApprovedBefore('0');
+                            }}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: '6px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              border: effBeforeStatus === 'rejected' ? '1px solid #dc2626' : '1px solid #cbd5e1',
+                              backgroundColor: effBeforeStatus === 'rejected' ? '#fee2e2' : 'white',
+                              color: effBeforeStatus === 'rejected' ? '#b91c1c' : '#475569'
+                            }}
+                          >
+                            <Ban size={12} /> Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* After Shift */}
+                    <div style={{ padding: '8px 10px', backgroundColor: 'white', border: '1px solid #e9d5ff', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <div>
+                        <div style={{ fontSize: '12px', fontWeight: 700, color: '#1e293b' }}>
+                          {editLiveExtraBreakdown.is_unscheduled ? 'Unscheduled Shift' : 'After Shift'}
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#64748b' }}>
+                          {editLiveExtraBreakdown.extra_hours_after > 0
+                            ? `+${editLiveExtraBreakdown.extra_hours_after.toFixed(2)}h (${editLiveExtraBreakdown.extra_mins_after}m)`
+                            : 'None'}
+                        </div>
+                      </div>
+                      {editLiveExtraBreakdown.extra_hours_after > 0 && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <input
+                            type="number"
+                            step="0.05"
+                            min="0"
+                            max="24"
+                            value={formApprovedAfter}
+                            onChange={(e) => {
+                              setFormApprovedAfter(e.target.value);
+                              setFormAfterStatus('approved');
+                            }}
+                            style={{ width: '66px', padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!parseFloat(formApprovedAfter)) setFormApprovedAfter(String(editLiveExtraBreakdown.extra_hours_after));
+                              setFormAfterStatus('approved');
+                            }}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: '6px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              border: effAfterStatus === 'approved' ? '1px solid #16a34a' : '1px solid #cbd5e1',
+                              backgroundColor: effAfterStatus === 'approved' ? '#dcfce7' : 'white',
+                              color: effAfterStatus === 'approved' ? '#15803d' : '#475569'
+                            }}
+                          >
+                            <CheckCircle2 size={12} /> Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFormAfterStatus('rejected');
+                              setFormApprovedAfter('0');
+                            }}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: '6px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px',
+                              border: effAfterStatus === 'rejected' ? '1px solid #dc2626' : '1px solid #cbd5e1',
+                              backgroundColor: effAfterStatus === 'rejected' ? '#fee2e2' : 'white',
+                              color: effAfterStatus === 'rejected' ? '#b91c1c' : '#475569'
+                            }}
+                          >
+                            <Ban size={12} /> Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <input
+                      type="text"
+                      value={formExtraReviewNotes}
+                      onChange={(e) => setFormExtraReviewNotes(e.target.value)}
+                      placeholder="Optional extra hours approval note..."
+                      style={{ ...filterInputStyle, fontSize: '12px', padding: '6px 10px' }}
+                    />
+                  </div>
+                );
+              })()}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
                 <button type="button" onClick={() => setShowEditModal(false)} style={{ padding: '8px 16px', backgroundColor: '#e2e8f0', color: '#475569', border: 'none', borderRadius: '6px', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>

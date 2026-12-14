@@ -1,5 +1,17 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+export type ExtraHoursSegmentStatus = 'none' | 'pending' | 'approved' | 'rejected';
+export type ExtraHoursOverallStatus = 'none' | 'pending' | 'approved' | 'partial' | 'rejected';
+
+export interface ExtraHoursBreakdown {
+  extra_hours_before: number;
+  extra_mins_before: number;
+  extra_hours_after: number;
+  extra_mins_after: number;
+  extra_hours_total: number;
+  is_unscheduled: boolean;
+}
+
 export interface ReconciliationRecord {
   id: string;
   employee_id: string;
@@ -17,11 +29,174 @@ export interface ReconciliationRecord {
   actual_hours: number;
   variance_hours: number;
   overtime_hours: number;
-  flags: ('LATE_ARRIVAL' | 'EARLY_DEPARTURE' | 'MISSING_PUNCH' | 'ABSENCE' | 'UNSCHEDULED_WORK' | 'WRONG_BRANCH')[];
+  extra_hours_before: number;
+  extra_mins_before: number;
+  extra_hours_after: number;
+  extra_mins_after: number;
+  extra_hours_total: number;
+  extra_hours_before_status: ExtraHoursSegmentStatus;
+  extra_hours_after_status: ExtraHoursSegmentStatus;
+  extra_hours_status: ExtraHoursOverallStatus;
+  approved_extra_hours_before: number;
+  approved_extra_hours_after: number;
+  approved_extra_hours: number;
+  extra_hours_reviewed_by: string | null;
+  extra_hours_reviewed_at: string | null;
+  extra_hours_review_notes: string | null;
+  flags: ('LATE_ARRIVAL' | 'EARLY_DEPARTURE' | 'MISSING_PUNCH' | 'ABSENCE' | 'UNSCHEDULED_WORK' | 'WRONG_BRANCH' | 'EXTRA_HOURS_PENDING')[];
   status: 'ON_TIME' | 'DISCREPANCY' | 'ABSENT' | 'UNSCHEDULED' | 'LEAVE';
   track_attendance?: boolean;
   raw_schedule: any | null;
   raw_punch: any | null;
+}
+
+export const DEFAULT_EXTRA_HOURS_GRACE_MINS = 15;
+
+/**
+ * Calculates extra hours BEFORE scheduled shift start and AFTER scheduled shift end.
+ * Applies a grace period (default 15 minutes): extra time only counts if >= gracePeriodMins.
+ * Handles overnight shifts (e.g. 20:00 -> 04:00) cleanly.
+ */
+export function calculateExtraHoursBreakdown({
+  punchInIso,
+  punchOutIso,
+  scheduledStart,
+  scheduledEnd,
+  shiftDate,
+  gracePeriodMins = DEFAULT_EXTRA_HOURS_GRACE_MINS
+}: {
+  punchInIso: string | null | undefined;
+  punchOutIso: string | null | undefined;
+  scheduledStart: string | null | undefined;
+  scheduledEnd: string | null | undefined;
+  shiftDate?: string | null;
+  gracePeriodMins?: number;
+}): ExtraHoursBreakdown {
+  if (!punchInIso) {
+    return {
+      extra_hours_before: 0,
+      extra_mins_before: 0,
+      extra_hours_after: 0,
+      extra_mins_after: 0,
+      extra_hours_total: 0,
+      is_unscheduled: !scheduledStart || !scheduledEnd
+    };
+  }
+
+  const inDate = new Date(punchInIso);
+  if (isNaN(inDate.getTime())) {
+    return {
+      extra_hours_before: 0,
+      extra_mins_before: 0,
+      extra_hours_after: 0,
+      extra_mins_after: 0,
+      extra_hours_total: 0,
+      is_unscheduled: !scheduledStart || !scheduledEnd
+    };
+  }
+
+  // Unscheduled shift: all worked time >= gracePeriodMins counts as extra_hours_after
+  if (!scheduledStart || !scheduledEnd) {
+    if (!punchOutIso) {
+      return {
+        extra_hours_before: 0,
+        extra_mins_before: 0,
+        extra_hours_after: 0,
+        extra_mins_after: 0,
+        extra_hours_total: 0,
+        is_unscheduled: true
+      };
+    }
+    const outDate = new Date(punchOutIso);
+    if (isNaN(outDate.getTime()) || outDate.getTime() <= inDate.getTime()) {
+      return {
+        extra_hours_before: 0,
+        extra_mins_before: 0,
+        extra_hours_after: 0,
+        extra_mins_after: 0,
+        extra_hours_total: 0,
+        is_unscheduled: true
+      };
+    }
+    const workedMins = Math.round((outDate.getTime() - inDate.getTime()) / 60000);
+    const afterHours = workedMins >= gracePeriodMins ? Math.round((workedMins / 60) * 100) / 100 : 0;
+    return {
+      extra_hours_before: 0,
+      extra_mins_before: 0,
+      extra_hours_after: afterHours,
+      extra_mins_after: workedMins >= gracePeriodMins ? workedMins : 0,
+      extra_hours_total: afterHours,
+      is_unscheduled: true
+    };
+  }
+
+  // Build local scheduled start and end timestamps anchored to shiftDate (or punchIn local date)
+  const baseDateStr =
+    shiftDate ||
+    `${inDate.getFullYear()}-${String(inDate.getMonth() + 1).padStart(2, '0')}-${String(inDate.getDate()).padStart(2, '0')}`;
+  const [y, mo, d] = baseDateStr.split('-').map((n) => parseInt(n, 10));
+  const [sh, sm] = scheduledStart.split(':').map((n) => parseInt(n, 10) || 0);
+  const [eh, em] = scheduledEnd.split(':').map((n) => parseInt(n, 10) || 0);
+
+  const schedStartDate = new Date(y, (mo || 1) - 1, d || 1, sh, sm, 0, 0);
+  const schedEndDate = new Date(y, (mo || 1) - 1, d || 1, eh, em, 0, 0);
+  if (schedEndDate.getTime() <= schedStartDate.getTime()) {
+    // Overnight shift ends next day
+    schedEndDate.setDate(schedEndDate.getDate() + 1);
+  }
+
+  const rawBeforeMins = Math.round((schedStartDate.getTime() - inDate.getTime()) / 60000);
+  const extraMinsBefore = rawBeforeMins >= gracePeriodMins ? rawBeforeMins : 0;
+  const extraHoursBefore = extraMinsBefore > 0 ? Math.round((extraMinsBefore / 60) * 100) / 100 : 0;
+
+  let extraMinsAfter = 0;
+  let extraHoursAfter = 0;
+  if (punchOutIso) {
+    const outDate = new Date(punchOutIso);
+    if (!isNaN(outDate.getTime())) {
+      const rawAfterMins = Math.round((outDate.getTime() - schedEndDate.getTime()) / 60000);
+      if (rawAfterMins >= gracePeriodMins) {
+        extraMinsAfter = rawAfterMins;
+        extraHoursAfter = Math.round((extraMinsAfter / 60) * 100) / 100;
+      }
+    }
+  }
+
+  return {
+    extra_hours_before: extraHoursBefore,
+    extra_mins_before: extraMinsBefore,
+    extra_hours_after: extraHoursAfter,
+    extra_mins_after: extraMinsAfter,
+    extra_hours_total: Math.round((extraHoursBefore + extraHoursAfter) * 100) / 100,
+    is_unscheduled: false
+  };
+}
+
+export function deriveExtraHoursOverallStatus(
+  beforeStatus: ExtraHoursSegmentStatus,
+  afterStatus: ExtraHoursSegmentStatus,
+  extraTotal: number
+): ExtraHoursOverallStatus {
+  if (extraTotal <= 0) return 'none';
+  if (beforeStatus === 'pending' || afterStatus === 'pending') {
+    if (beforeStatus === 'approved' || afterStatus === 'approved') return 'partial';
+    return 'pending';
+  }
+  if (
+    (beforeStatus === 'approved' || beforeStatus === 'none') &&
+    (afterStatus === 'approved' || afterStatus === 'none') &&
+    (beforeStatus === 'approved' || afterStatus === 'approved')
+  ) {
+    return 'approved';
+  }
+  if (
+    (beforeStatus === 'rejected' || beforeStatus === 'none') &&
+    (afterStatus === 'rejected' || afterStatus === 'none') &&
+    (beforeStatus === 'rejected' || afterStatus === 'rejected')
+  ) {
+    return 'rejected';
+  }
+  return 'partial';
 }
 
 export function parseTimeToMinutes(timeStr: string): number {
@@ -143,7 +318,7 @@ export function reconcileSchedulesAndPunches({
     const leaveShift = empSchedules.find((s) => s.assignment_type !== 'shift');
     const punch = empPunches[0] || null;
 
-    const flags: ('LATE_ARRIVAL' | 'EARLY_DEPARTURE' | 'MISSING_PUNCH' | 'ABSENCE' | 'UNSCHEDULED_WORK' | 'WRONG_BRANCH')[] = [];
+    const flags: ('LATE_ARRIVAL' | 'EARLY_DEPARTURE' | 'MISSING_PUNCH' | 'ABSENCE' | 'UNSCHEDULED_WORK' | 'WRONG_BRANCH' | 'EXTRA_HOURS_PENDING')[] = [];
 
     let scheduledHours = 0;
     let actualHours = 0;
@@ -152,6 +327,48 @@ export function reconcileSchedulesAndPunches({
     let status: 'ON_TIME' | 'DISCREPANCY' | 'ABSENT' | 'UNSCHEDULED' | 'LEAVE' = 'ON_TIME';
 
     const isAttendanceTracked = empObj?.track_attendance !== false;
+
+    // Compute Extra Hours Breakdown (Before Shift & After Shift with 15-min grace period)
+    const breakdown = punch
+      ? calculateExtraHoursBreakdown({
+          punchInIso: punch.punch_in,
+          punchOutIso: punch.punch_out,
+          scheduledStart: workShift?.start_time || punch.scheduled_start_time || null,
+          scheduledEnd: workShift?.end_time || punch.scheduled_end_time || null,
+          shiftDate: dateStr
+        })
+      : {
+          extra_hours_before: 0,
+          extra_mins_before: 0,
+          extra_hours_after: 0,
+          extra_mins_after: 0,
+          extra_hours_total: 0,
+          is_unscheduled: false
+        };
+
+    const extraHoursBefore =
+      punch && punch.extra_hours_before !== undefined && punch.extra_hours_before !== null && Number(punch.extra_hours_before) > 0
+        ? Number(punch.extra_hours_before)
+        : breakdown.extra_hours_before;
+    const extraHoursAfter =
+      punch && punch.extra_hours_after !== undefined && punch.extra_hours_after !== null && Number(punch.extra_hours_after) > 0
+        ? Number(punch.extra_hours_after)
+        : breakdown.extra_hours_after;
+    const extraHoursTotal = Math.round((extraHoursBefore + extraHoursAfter) * 100) / 100;
+
+    const rawBeforeStatus = punch?.extra_hours_before_status as ExtraHoursSegmentStatus | undefined;
+    const rawAfterStatus = punch?.extra_hours_after_status as ExtraHoursSegmentStatus | undefined;
+    const extraHoursBeforeStatus: ExtraHoursSegmentStatus =
+      extraHoursBefore <= 0 ? 'none' : rawBeforeStatus && rawBeforeStatus !== 'none' ? rawBeforeStatus : 'pending';
+    const extraHoursAfterStatus: ExtraHoursSegmentStatus =
+      extraHoursAfter <= 0 ? 'none' : rawAfterStatus && rawAfterStatus !== 'none' ? rawAfterStatus : 'pending';
+    const extraHoursStatus = deriveExtraHoursOverallStatus(extraHoursBeforeStatus, extraHoursAfterStatus, extraHoursTotal);
+
+    const approvedExtraBefore =
+      extraHoursBeforeStatus === 'approved' ? Number(punch?.approved_extra_hours_before ?? extraHoursBefore) : 0;
+    const approvedExtraAfter =
+      extraHoursAfterStatus === 'approved' ? Number(punch?.approved_extra_hours_after ?? extraHoursAfter) : 0;
+    const approvedExtraHours = Math.round((approvedExtraBefore + approvedExtraAfter) * 100) / 100;
 
     if (leaveShift) {
       status = 'LEAVE';
@@ -227,6 +444,10 @@ export function reconcileSchedulesAndPunches({
       status = flags.length > 0 ? 'DISCREPANCY' : 'ON_TIME';
     }
 
+    if (extraHoursBeforeStatus === 'pending' || extraHoursAfterStatus === 'pending') {
+      flags.push('EXTRA_HOURS_PENDING');
+    }
+
     records.push({
       id: `${empId}_${dateStr}`,
       employee_id: empId,
@@ -244,6 +465,20 @@ export function reconcileSchedulesAndPunches({
       actual_hours: actualHours,
       variance_hours: varianceHours,
       overtime_hours: overtimeHours,
+      extra_hours_before: extraHoursBefore,
+      extra_mins_before: breakdown.extra_mins_before,
+      extra_hours_after: extraHoursAfter,
+      extra_mins_after: breakdown.extra_mins_after,
+      extra_hours_total: extraHoursTotal,
+      extra_hours_before_status: extraHoursBeforeStatus,
+      extra_hours_after_status: extraHoursAfterStatus,
+      extra_hours_status: extraHoursStatus,
+      approved_extra_hours_before: approvedExtraBefore,
+      approved_extra_hours_after: approvedExtraAfter,
+      approved_extra_hours: approvedExtraHours,
+      extra_hours_reviewed_by: punch?.extra_hours_reviewed_by || null,
+      extra_hours_reviewed_at: punch?.extra_hours_reviewed_at || null,
+      extra_hours_review_notes: punch?.extra_hours_review_notes || null,
       flags,
       status,
       track_attendance: isAttendanceTracked,

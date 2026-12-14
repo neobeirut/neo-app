@@ -190,7 +190,9 @@ export default function AttendanceAnalysisView({
       else if (filterFlag === 'UNSCHEDULED') matchesFlag = rec.status === 'UNSCHEDULED';
       else if (filterFlag === 'LATE') matchesFlag = rec.flags.includes('LATE_ARRIVAL');
       else if (filterFlag === 'MISSING') matchesFlag = rec.flags.includes('MISSING_PUNCH');
-      else if (filterFlag === 'OVERTIME') matchesFlag = rec.overtime_hours > 0;
+      else if (filterFlag === 'OVERTIME') matchesFlag = rec.overtime_hours > 0 || rec.extra_hours_total > 0;
+      else if (filterFlag === 'EXTRA_PENDING') matchesFlag = rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial';
+      else if (filterFlag === 'EXTRA_APPROVED') matchesFlag = rec.approved_extra_hours > 0;
 
       return matchesSearch && matchesBranch && matchesEmp && matchesFlag;
     });
@@ -201,13 +203,17 @@ export default function AttendanceAnalysisView({
     let scheduledTotal = 0;
     let actualTotal = 0;
     let overtimeTotal = 0;
+    let approvedExtraTotal = 0;
+    let pendingExtraCount = 0;
     let discrepancyCount = 0;
     let absenceCount = 0;
 
     filteredRecords.forEach((rec) => {
       scheduledTotal += rec.scheduled_hours;
       actualTotal += rec.actual_hours;
-      overtimeTotal += rec.overtime_hours;
+      overtimeTotal += rec.extra_hours_total > 0 ? rec.extra_hours_total : rec.overtime_hours;
+      approvedExtraTotal += rec.approved_extra_hours || 0;
+      if (rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial') pendingExtraCount++;
       if (rec.flags.length > 0) discrepancyCount++;
       if (rec.status === 'ABSENT') absenceCount++;
     });
@@ -219,6 +225,8 @@ export default function AttendanceAnalysisView({
       actualTotal: Math.round(actualTotal * 100) / 100,
       varianceTotal,
       overtimeTotal: Math.round(overtimeTotal * 100) / 100,
+      approvedExtraTotal: Math.round(approvedExtraTotal * 100) / 100,
+      pendingExtraCount,
       discrepancyCount,
       absenceCount
     };
@@ -235,6 +243,7 @@ export default function AttendanceAnalysisView({
       'Employee ID', 'Employee Name', 'Position', 'Branch', 'Date',
       'Scheduled Shift', 'Scheduled Start', 'Scheduled End', 'Scheduled Hours',
       'Punch In', 'Punch Out', 'Actual Hours', 'Hours Variance', 'Overtime Hours',
+      'Extra Hrs Before Shift', 'Extra Hrs After Shift', 'Approved Extra Hrs', 'Extra Hrs Status',
       'Discrepancy Flags', 'Status'
     ];
 
@@ -253,6 +262,10 @@ export default function AttendanceAnalysisView({
       r.actual_hours,
       r.variance_hours,
       r.overtime_hours,
+      r.extra_hours_before,
+      r.extra_hours_after,
+      r.approved_extra_hours,
+      `"${r.extra_hours_status}"`,
       `"${r.flags.join(', ')}"`,
       `"${r.status}"`
     ]);
@@ -478,7 +491,9 @@ export default function AttendanceAnalysisView({
               <option value="MISSING">Missing Punches</option>
               <option value="ABSENT">Absences</option>
               <option value="UNSCHEDULED">Unscheduled Work</option>
-              <option value="OVERTIME">Overtime Hours</option>
+              <option value="OVERTIME">Overtime / Extra Hours</option>
+              <option value="EXTRA_PENDING">Extra Hours Pending Approval</option>
+              <option value="EXTRA_APPROVED">Approved Extra Hours</option>
             </select>
 
             {/* Flexible Late Grace Period Selector */}
@@ -524,8 +539,18 @@ export default function AttendanceAnalysisView({
         </div>
 
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)' }}>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Overtime Worked</div>
+          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Extra / Overtime Detected</div>
           <div style={{ fontSize: '24px', fontWeight: 700, color: '#d97706', marginTop: '4px' }}>{summaryKPIs.overtimeTotal} hrs</div>
+        </div>
+
+        <div style={{ backgroundColor: 'var(--surface)', border: '1px solid #d8b4fe', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)', background: '#faf5ff' }}>
+          <div style={{ fontSize: '12px', fontWeight: 600, color: '#6d28d9' }}>Approved Extra Hours</div>
+          <div style={{ fontSize: '24px', fontWeight: 700, color: '#7c3aed', marginTop: '4px' }}>{summaryKPIs.approvedExtraTotal} hrs</div>
+          {summaryKPIs.pendingExtraCount > 0 && (
+            <div style={{ fontSize: '11px', fontWeight: 600, color: '#b45309', marginTop: '2px' }}>
+              {summaryKPIs.pendingExtraCount} record{summaryKPIs.pendingExtraCount > 1 ? 's' : ''} pending review
+            </div>
+          )}
         </div>
 
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)' }}>
@@ -557,6 +582,7 @@ export default function AttendanceAnalysisView({
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'center' }}>Sched. Hrs</th>
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'center' }}>Actual Hrs</th>
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'center' }}>Variance</th>
+                <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)' }}>Extra Hours (Before / After)</th>
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)' }}>Discrepancy Flags</th>
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'right' }}>Actions</th>
               </tr>
@@ -564,14 +590,14 @@ export default function AttendanceAnalysisView({
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={9} style={{ padding: '50px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <td colSpan={10} style={{ padding: '50px', textAlign: 'center', color: 'var(--text-muted)' }}>
                     <Loader2 size={24} className="spin" style={{ marginBottom: '8px', color: 'var(--primary)' }} />
                     <p style={{ margin: 0 }}>Reconciling schedules and punch logs...</p>
                   </td>
                 </tr>
               ) : filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={9} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                  <td colSpan={10} style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
                     No attendance records match the selected date range and filters.
                   </td>
                 </tr>
@@ -657,6 +683,43 @@ export default function AttendanceAnalysisView({
                         {rec.variance_hours > 0 ? `+${rec.variance_hours}h` : `${rec.variance_hours}h`}
                       </td>
 
+                      {/* Extra Hours (Before / After Shift) */}
+                      <td style={{ padding: '12px 16px' }}>
+                        {rec.extra_hours_total > 0 ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                            <div style={{ fontSize: '11px', color: '#475569', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                              {rec.extra_hours_before > 0 && (
+                                <span style={{ fontWeight: 600, color: '#0369a1' }}>Before: +{rec.extra_hours_before.toFixed(2)}h</span>
+                              )}
+                              {rec.extra_hours_after > 0 && (
+                                <span style={{ fontWeight: 600, color: '#7c3aed' }}>After: +{rec.extra_hours_after.toFixed(2)}h</span>
+                              )}
+                            </div>
+                            <div>
+                              {rec.extra_hours_status === 'approved' ? (
+                                <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', backgroundColor: '#dcfce7', color: '#15803d' }}>
+                                  ✓ Approved: {rec.approved_extra_hours.toFixed(2)}h
+                                </span>
+                              ) : rec.extra_hours_status === 'partial' ? (
+                                <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', backgroundColor: '#fef3c7', color: '#92400e' }}>
+                                  Partial: {rec.approved_extra_hours.toFixed(2)}h
+                                </span>
+                              ) : rec.extra_hours_status === 'rejected' ? (
+                                <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', backgroundColor: '#fee2e2', color: '#b91c1c' }}>
+                                  ✕ Rejected
+                                </span>
+                              ) : (
+                                <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', backgroundColor: '#f3e8ff', color: '#6d28d9' }}>
+                                  ⏳ Pending ({rec.extra_hours_total.toFixed(2)}h)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>—</span>
+                        )}
+                      </td>
+
                       {/* Discrepancy Flags */}
                       <td style={{ padding: '12px 16px' }}>
                         {rec.flags.length === 0 ? (
@@ -678,6 +741,10 @@ export default function AttendanceAnalysisView({
                                 bg = '#fef3c7';
                                 border = '#fde68a';
                                 text = '#78350f';
+                              } else if (flag === 'EXTRA_HOURS_PENDING') {
+                                bg = '#f3e8ff';
+                                border = '#d8b4fe';
+                                text = '#6d28d9';
                               }
 
                               return (
@@ -699,16 +766,18 @@ export default function AttendanceAnalysisView({
                           }}
                           style={{
                             padding: '5px 10px',
-                            backgroundColor: '#eff6ff',
-                            border: '1px solid #bfdbfe',
-                            color: 'var(--primary)',
+                            backgroundColor: rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial' ? '#f3e8ff' : '#eff6ff',
+                            border: rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial' ? '1px solid #c084fc' : '1px solid #bfdbfe',
+                            color: rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial' ? '#6d28d9' : 'var(--primary)',
                             borderRadius: '6px',
                             fontSize: '11px',
                             fontWeight: 600,
                             cursor: 'pointer'
                           }}
                         >
-                          Override / Adjust
+                          {rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial'
+                            ? 'Review Extra Hrs'
+                            : 'Override / Adjust'}
                         </button>
                       </td>
 

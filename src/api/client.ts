@@ -1,5 +1,10 @@
 export const DEFAULT_RESTAURANT_ID = '79256f11-a9f8-4fec-901d-69baf929762d';
 import { supabase } from './supabase';
+import {
+  calculateExtraHoursBreakdown,
+  deriveExtraHoursOverallStatus,
+  type ExtraHoursSegmentStatus
+} from '../utils/attendanceAnalysis';
 
 let cachedRestaurantId: string | null = null;
 let cachedEmail: string | null = null;
@@ -110,6 +115,35 @@ export const hasAdminAccess = (
   return !!staffFallback;
 };
 
+const fetchAllStockBalanceRows = async (
+  rid?: string | null,
+  orderByItemName = false
+): Promise<{ data: any[]; error: any }> => {
+  const PAGE_SIZE = 1000;
+  const allRows: any[] = [];
+  let from = 0;
+
+  while (true) {
+    let query = supabase.from('inventory_stock_balances').select('*');
+    if (rid) query = query.eq('restaurant_id', rid);
+    if (orderByItemName) {
+      query = query.order('item_name', { ascending: true }).order('id', { ascending: true });
+    } else {
+      query = query.order('id', { ascending: true });
+    }
+
+    const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
+    if (error) return { data: [], error };
+
+    const batch = data || [];
+    allRows.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+
+  return { data: allRows, error: null };
+};
+
 export const api = {
   // Authentication
   login: async (emailOrPin: string, password?: string) => {
@@ -203,16 +237,8 @@ export const api = {
         }
       }
 
-      // 3. Also try matching just by email (in case password was typed in email field by mistake)
-      const { data: emailOnly, error: emailOnlyErr } = await lookupUserByEmail(normalizedEmail);
-      if (!emailOnlyErr && emailOnly) {
-        // Last resort: allow login by email alone if user exists and no auth account exists
-        // Check that auth error was specifically "Invalid login credentials" (no account)
-        if (authError.message.includes('Invalid login') || authError.message.includes('Email not confirmed') || authError.message.includes('not found')) {
-          return finaliseUser(emailOnly);
-        }
-      }
-
+      // Phase 0.5 Security Remediation: Removed insecure email-only authentication fallback.
+      // Legitimate users must authenticate via Supabase Auth password or verified numeric PIN.
       return { success: false, error: authError.message };
     } else {
       // PIN-only login (no password field)
@@ -2083,8 +2109,34 @@ export const api = {
     amount_usd: number; amount_lbp: number; type: string;
     status: string; has_invoice: boolean; user_name: string;
   }) => {
-    const { data, error } = await supabase.from('daily_payments').insert([payload]).select().single();
+    const fullPayload = await injectRestaurantId(payload);
+    const { data, error } = await supabase.from('daily_payments').insert([fullPayload]).select().single();
     if (error) return { success: false, error: error.message };
+
+    try {
+      await supabase.from('activity_logs').insert([{
+        restaurant_id: data?.restaurant_id || getRestaurantId() || null,
+        user_name: payload.user_name || 'Admin',
+        action: 'DAILY_PAYMENT_CREATED',
+        details: JSON.stringify({
+          daily_payment_id: data?.id || null,
+          actor_name: payload.user_name || 'Admin',
+          record_type: data?.type,
+          supplier: data?.supplier,
+          amount_usd: Number(data?.amount_usd) || 0,
+          amount_lbp: Number(data?.amount_lbp) || 0,
+          branch: data?.branch,
+          shift: data?.shift,
+          date: data?.date,
+          after: data,
+          source: 'Web Admin',
+          timestamp: new Date().toISOString()
+        })
+      }]);
+    } catch (logErr) {
+      console.warn('Failed to log DAILY_PAYMENT_CREATED:', logErr);
+    }
+
     return { success: true, data };
   },
 
@@ -2092,16 +2144,92 @@ export const api = {
     date: string; branch: string; shift: string; supplier: string;
     amount_usd: number; amount_lbp: number; type: string;
     status: string; has_invoice: boolean; user_name: string;
-  }>) => {
+  }>, actorName?: string) => {
+    const { data: before } = await supabase.from('daily_payments').select('*').eq('id', id).maybeSingle();
     const { data, error } = await supabase.from('daily_payments').update(payload).eq('id', id).select().single();
     if (error) return { success: false, error: error.message };
+
+    try {
+      const changes: Record<string, { from: any; to: any }> = {};
+      if (before && data) {
+        const trackedFields = ['date', 'branch', 'shift', 'type', 'supplier', 'amount_usd', 'amount_lbp', 'status', 'has_invoice', 'user_name'];
+        for (const key of trackedFields) {
+          if (key in payload && String(before[key] ?? '') !== String(data[key] ?? '')) {
+            changes[key] = { from: before[key], to: data[key] };
+          }
+        }
+      }
+      const actor = actorName || payload.user_name || 'Admin';
+      await supabase.from('activity_logs').insert([{
+        restaurant_id: data?.restaurant_id || before?.restaurant_id || getRestaurantId() || null,
+        user_name: actor,
+        action: 'DAILY_PAYMENT_UPDATED',
+        details: JSON.stringify({
+          daily_payment_id: id,
+          actor_name: actor,
+          changes,
+          before: before || null,
+          after: data || null,
+          source: 'Web Admin',
+          timestamp: new Date().toISOString()
+        })
+      }]);
+    } catch (logErr) {
+      console.warn('Failed to log DAILY_PAYMENT_UPDATED:', logErr);
+    }
+
     return { success: true, data };
   },
 
-  deleteDailyPayment: async (id: string) => {
+  deleteDailyPayment: async (id: string, actorName?: string) => {
+    const { data: before } = await supabase.from('daily_payments').select('*').eq('id', id).maybeSingle();
     const { error } = await supabase.from('daily_payments').delete().eq('id', id);
     if (error) return { success: false, error: error.message };
+
+    try {
+      const actor = actorName || 'Admin';
+      await supabase.from('activity_logs').insert([{
+        restaurant_id: before?.restaurant_id || getRestaurantId() || null,
+        user_name: actor,
+        action: 'DAILY_PAYMENT_DELETED',
+        details: JSON.stringify({
+          daily_payment_id: id,
+          actor_name: actor,
+          before: before || null,
+          source: 'Web Admin',
+          timestamp: new Date().toISOString()
+        })
+      }]);
+    } catch (logErr) {
+      console.warn('Failed to log DAILY_PAYMENT_DELETED:', logErr);
+    }
+
     return { success: true };
+  },
+
+  getDailyPaymentAuditHistory: async (dailyPaymentId: string) => {
+    let query = supabase
+      .from('activity_logs')
+      .select('*')
+      .ilike('details', `%${dailyPaymentId}%`)
+      .order('created_at', { ascending: false })
+      .limit(50);
+    const rid = getRestaurantId();
+    if (rid) query = query.eq('restaurant_id', rid);
+
+    const { data, error } = await query;
+    if (error) return { success: false, error: error.message, data: [] };
+
+    const parsed = (data || []).map((row: any) => {
+      let detailsObj: any = null;
+      try {
+        detailsObj = typeof row.details === 'string' ? JSON.parse(row.details) : row.details;
+      } catch {
+        detailsObj = { raw: row.details };
+      }
+      return { ...row, parsedDetails: detailsObj };
+    });
+    return { success: true, data: parsed };
   },
 
   // Tips Employee Update
@@ -2130,9 +2258,23 @@ export const api = {
     if (conceptId && conceptId !== 'ALL') {
       query = query.or(`concept_id.eq.${conceptId},concept_id.is.null`);
     }
-    const { data, error } = await query.order('branch');
+    const { data, error } = await query
+      .order('created_at', { ascending: false })
+      .order('date', { ascending: false });
     if (error) return { success: false, error: error.message };
-    return { success: true, data };
+
+    // Keep only the latest record per branch + concept for the day so older superseded rows never reappear
+    const latestByBranchConcept = new Map<string, any>();
+    for (const rec of data || []) {
+      const key = `${String(rec.branch || '').toLowerCase().trim()}_${rec.concept_id || 'default'}`;
+      if (!latestByBranchConcept.has(key)) {
+        latestByBranchConcept.set(key, rec);
+      }
+    }
+    const deduped = Array.from(latestByBranchConcept.values()).sort((a: any, b: any) =>
+      String(a.branch || '').localeCompare(String(b.branch || ''))
+    );
+    return { success: true, data: deduped };
   },
 
   save86: async (branch: string, items: any[], date: string, conceptId?: string) => {
@@ -2535,7 +2677,7 @@ export const api = {
 
       let query = supabase
         .from('shift_cash')
-        .select('branch, shift, date, created_at, user_name')
+        .select('branch, shift, date, created_at, closed_at, finalized_at, status, user_name')
         .gte('date', filters.fromDate)
         .lte('date', filters.toDate);
 
@@ -2556,16 +2698,24 @@ export const api = {
         const key = `${expected.date}_${expected.branch}_${expected.shift}`;
         const actual = submissionMap.get(key);
         if (actual) {
+          const submittedTs = actual.closed_at || actual.finalized_at || (String(actual.status || '').toLowerCase() === 'open' ? null : actual.created_at);
           let timeOnly = null;
-          if (actual.created_at) {
+          if (submittedTs) {
             try {
-              const dt = new Date(actual.created_at);
-              timeOnly = dt.toTimeString().split(' ')[0].substring(0, 5);
+              const dt = new Date(submittedTs);
+              timeOnly = Number.isFinite(dt.getTime())
+                ? new Intl.DateTimeFormat('en-GB', {
+                    timeZone: 'Asia/Beirut',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hourCycle: 'h23',
+                  }).format(dt)
+                : submittedTs;
             } catch (e) {
-              timeOnly = actual.created_at;
+              timeOnly = submittedTs;
             }
           }
-          return { ...expected, status: 'Submitted', user: actual.user_name, time: timeOnly };
+          return { ...expected, status: submittedTs ? 'Submitted' : 'Open', user: actual.user_name, time: timeOnly };
         }
         return expected;
       });
@@ -4854,30 +5004,134 @@ export const api = {
       delete payload.id;
     }
 
-    let res;
-    if (payload.id) {
-      res = await supabase.from('employee_attendance').update(payload).eq('id', payload.id);
-    } else {
-      res = await supabase.from('employee_attendance').insert([payload]);
-    }
-    if (res.error) return { success: false, error: res.error.message };
+    // Calculate Extra Hours (Before Shift & After Shift with 15-min grace period)
+    let computedExtra = {
+      extra_hours_before: 0,
+      extra_hours_after: 0,
+      extra_hours_total: 0,
+      scheduled_start_time: null as string | null,
+      scheduled_end_time: null as string | null,
+      shift_date: null as string | null
+    };
+    let prevExtraTotal = 0;
 
-    // Dispatch Punch In / Punch Out Notifications to Managers
     try {
-      const globalRes = await api.getGlobalNotificationSettings();
-      let shouldSend = true;
-      if (globalRes.success && globalRes.data) {
-        try {
-          const val = typeof globalRes.data.setting_value === 'string'
-            ? JSON.parse(globalRes.data.setting_value)
-            : globalRes.data.setting_value;
-          if (val && val.attendance_punch === false) {
-            shouldSend = false;
-          }
-        } catch {}
+      if (payload.id) {
+        const { data: existingRow } = await supabase
+          .from('employee_attendance')
+          .select('extra_hours_total, extra_hours_before, extra_hours_after, extra_hours_before_status, extra_hours_after_status, approved_extra_hours_before, approved_extra_hours_after')
+          .eq('id', payload.id)
+          .maybeSingle();
+        if (existingRow) {
+          prevExtraTotal = Number(existingRow.extra_hours_total || 0);
+        }
       }
 
-      if (shouldSend) {
+      if (payload.employee_id && payload.punch_in) {
+        const punchInDate = new Date(payload.punch_in);
+        if (!isNaN(punchInDate.getTime())) {
+          const shiftDate = `${punchInDate.getFullYear()}-${String(punchInDate.getMonth() + 1).padStart(2, '0')}-${String(punchInDate.getDate()).padStart(2, '0')}`;
+          computedExtra.shift_date = shiftDate;
+
+          let schedQuery = supabase
+            .from('employee_schedules')
+            .select('start_time, end_time')
+            .eq('employee_id', payload.employee_id)
+            .eq('date', shiftDate)
+            .eq('assignment_type', 'shift')
+            .order('created_at', { ascending: false })
+            .limit(1);
+          if (payload.restaurant_id || rid) {
+            schedQuery = schedQuery.eq('restaurant_id', payload.restaurant_id || rid);
+          }
+          const { data: schedRows } = await schedQuery;
+          const sched = schedRows?.[0] || null;
+
+          const breakdown = calculateExtraHoursBreakdown({
+            punchInIso: payload.punch_in,
+            punchOutIso: payload.punch_out || null,
+            scheduledStart: sched?.start_time || null,
+            scheduledEnd: sched?.end_time || null,
+            shiftDate
+          });
+
+          computedExtra.extra_hours_before = breakdown.extra_hours_before;
+          computedExtra.extra_hours_after = breakdown.extra_hours_after;
+          computedExtra.extra_hours_total = breakdown.extra_hours_total;
+          computedExtra.scheduled_start_time = sched?.start_time || null;
+          computedExtra.scheduled_end_time = sched?.end_time || null;
+
+          // Attach extra hours fields if caller hasn't explicitly supplied them
+          if (payload.extra_hours_before === undefined) payload.extra_hours_before = breakdown.extra_hours_before;
+          if (payload.extra_hours_after === undefined) payload.extra_hours_after = breakdown.extra_hours_after;
+          if (payload.extra_hours_total === undefined) payload.extra_hours_total = breakdown.extra_hours_total;
+          if (payload.scheduled_start_time === undefined) payload.scheduled_start_time = sched?.start_time || null;
+          if (payload.scheduled_end_time === undefined) payload.scheduled_end_time = sched?.end_time || null;
+
+          if (payload.extra_hours_before_status === undefined) {
+            payload.extra_hours_before_status = breakdown.extra_hours_before > 0 ? 'pending' : 'none';
+          }
+          if (payload.extra_hours_after_status === undefined) {
+            payload.extra_hours_after_status = breakdown.extra_hours_after > 0 ? 'pending' : 'none';
+          }
+          if (payload.extra_hours_status === undefined) {
+            payload.extra_hours_status = deriveExtraHoursOverallStatus(
+              payload.extra_hours_before_status,
+              payload.extra_hours_after_status,
+              payload.extra_hours_total
+            );
+          }
+        }
+      }
+    } catch (extraErr) {
+      console.warn('Extra hours pre-calculation warning:', extraErr);
+    }
+
+    const extraHoursCols = [
+      'scheduled_start_time',
+      'scheduled_end_time',
+      'extra_hours_before',
+      'extra_hours_after',
+      'extra_hours_total',
+      'extra_hours_before_status',
+      'extra_hours_after_status',
+      'extra_hours_status',
+      'approved_extra_hours_before',
+      'approved_extra_hours_after',
+      'approved_extra_hours',
+      'extra_hours_reviewed_by',
+      'extra_hours_reviewed_at',
+      'extra_hours_review_notes',
+      'extra_hours_notified_at'
+    ];
+
+    let res: any;
+    if (payload.id) {
+      res = await supabase.from('employee_attendance').update(payload).eq('id', payload.id).select('id').maybeSingle();
+    } else {
+      res = await supabase.from('employee_attendance').insert([payload]).select('id').maybeSingle();
+    }
+
+    // Graceful fallback if DB migration hasn't been executed yet
+    if (res.error && /column .* does not exist/i.test(res.error.message || '')) {
+      const legacyPayload = { ...payload };
+      extraHoursCols.forEach((col) => delete legacyPayload[col]);
+      if (legacyPayload.id) {
+        res = await supabase.from('employee_attendance').update(legacyPayload).eq('id', legacyPayload.id).select('id').maybeSingle();
+      } else {
+        res = await supabase.from('employee_attendance').insert([legacyPayload]).select('id').maybeSingle();
+      }
+    }
+
+    if (res.error) return { success: false, error: res.error.message };
+    const savedId = res.data?.id || payload.id || null;
+
+    // Dispatch Mobile App Push Notification to Admins & Managers when Extra Hours are detected
+    try {
+      const detectedTotal = Number(payload.extra_hours_total ?? computedExtra.extra_hours_total ?? 0);
+      const shouldAlertExtraHours = detectedTotal > 0 && detectedTotal > prevExtraTotal;
+
+      if (shouldAlertExtraHours) {
         let empName = 'Employee';
         let branchName = payload.branch || 'Branch';
         if (payload.employee_id) {
@@ -4892,55 +5146,117 @@ export const api = {
           }
         }
 
-        const isPunchOut = !!payload.punch_out;
-        const punchTimeStr = (isPunchOut ? payload.punch_out : payload.punch_in)
-          ? new Date(isPunchOut ? payload.punch_out : payload.punch_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-        const title = isPunchOut
-          ? `🔴 Clock-Out: ${empName}`
-          : `🟢 Clock-In: ${empName}`;
-        const message = isPunchOut
-          ? `${empName} clocked OUT at ${branchName} (${punchTimeStr}).`
-          : `${empName} clocked IN at ${branchName} (${punchTimeStr}).`;
-        const notifType = isPunchOut ? 'punch_out' : 'punch_in';
-
-        let managerQuery = supabase
-          .from('employees')
-          .select('employee_id, first_name, last_name, role, branch')
-          .in('role', ['Manager', 'Admin', 'SuperAdmin', 'General Manager', 'Branch Manager', 'Owner']);
-        if (payload.restaurant_id || rid) {
-          managerQuery = managerQuery.eq('restaurant_id', payload.restaurant_id || rid);
-        }
-        const { data: managers } = await managerQuery;
-
-        if (managers && managers.length > 0) {
-          const targetManagers = managers.filter(m => 
-            !m.branch || m.branch === 'All' || m.branch === branchName || ['Admin', 'SuperAdmin', 'Owner'].includes(m.role)
-          );
-
-          if (targetManagers.length > 0) {
-            const notifications = await Promise.all(
-              targetManagers.map((m) =>
-                injectRestaurantId({
-                  title,
-                  message,
-                  type: notifType,
-                  target_user_id: m.employee_id,
-                  is_read: false,
-                  created_at: new Date().toISOString()
-                })
-              )
-            );
-            await supabase.from('notifications').insert(notifications);
-          }
+        if (typeof fetch !== 'undefined') {
+          fetch('/api/attendance-extra-hours-notify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mode: 'extra_hours_alert',
+              restaurant_id: payload.restaurant_id || rid,
+              attendance_id: savedId,
+              employee_id: payload.employee_id,
+              employee_name: empName,
+              branch: branchName,
+              shift_date: computedExtra.shift_date,
+              extra_hours_before: Number(payload.extra_hours_before ?? computedExtra.extra_hours_before ?? 0),
+              extra_hours_after: Number(payload.extra_hours_after ?? computedExtra.extra_hours_after ?? 0),
+              extra_hours_total: detectedTotal
+            })
+          }).catch((err) => console.warn('Extra hours push notify dispatch failed:', err));
         }
       }
     } catch (notifErr) {
-      console.error('Error dispatching punch notification to managers:', notifErr);
+      console.error('Error dispatching extra hours notification to managers:', notifErr);
     }
 
-    return { success: true };
+    return { success: true, id: savedId };
+  },
+
+  reviewAttendanceExtraHours: async ({
+    attendanceId,
+    employeeId,
+    employeeName,
+    branch,
+    shiftDate,
+    extraHoursBefore,
+    extraHoursAfter,
+    beforeStatus,
+    afterStatus,
+    approvedBefore,
+    approvedAfter,
+    reviewerName,
+    reviewNotes,
+    notifyEmployee = true
+  }: {
+    attendanceId: string;
+    employeeId: string;
+    employeeName?: string;
+    branch?: string;
+    shiftDate?: string;
+    extraHoursBefore: number;
+    extraHoursAfter: number;
+    beforeStatus: ExtraHoursSegmentStatus;
+    afterStatus: ExtraHoursSegmentStatus;
+    approvedBefore: number;
+    approvedAfter: number;
+    reviewerName: string;
+    reviewNotes?: string;
+    notifyEmployee?: boolean;
+  }) => {
+    const rid = getRestaurantId();
+    const safeBefore = beforeStatus === 'approved' ? Math.max(0, Math.round(Number(approvedBefore || 0) * 100) / 100) : 0;
+    const safeAfter = afterStatus === 'approved' ? Math.max(0, Math.round(Number(approvedAfter || 0) * 100) / 100) : 0;
+    const totalApproved = Math.round((safeBefore + safeAfter) * 100) / 100;
+    const totalDetected = Math.round((Number(extraHoursBefore || 0) + Number(extraHoursAfter || 0)) * 100) / 100;
+    const overallStatus = deriveExtraHoursOverallStatus(beforeStatus, afterStatus, totalDetected);
+
+    const updatePayload = {
+      extra_hours_before: Math.round(Number(extraHoursBefore || 0) * 100) / 100,
+      extra_hours_after: Math.round(Number(extraHoursAfter || 0) * 100) / 100,
+      extra_hours_total: totalDetected,
+      extra_hours_before_status: beforeStatus,
+      extra_hours_after_status: afterStatus,
+      extra_hours_status: overallStatus,
+      approved_extra_hours_before: safeBefore,
+      approved_extra_hours_after: safeAfter,
+      approved_extra_hours: totalApproved,
+      extra_hours_reviewed_by: reviewerName,
+      extra_hours_reviewed_at: new Date().toISOString(),
+      extra_hours_review_notes: reviewNotes?.trim() || null
+    };
+
+    const { error } = await supabase
+      .from('employee_attendance')
+      .update(updatePayload)
+      .eq('id', attendanceId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    if (notifyEmployee && typeof fetch !== 'undefined') {
+      fetch('/api/attendance-extra-hours-notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'extra_hours_reviewed',
+          restaurant_id: rid,
+          attendance_id: attendanceId,
+          employee_id: employeeId,
+          employee_name: employeeName || 'Employee',
+          branch: branch || '',
+          shift_date: shiftDate || '',
+          approved_extra_hours: totalApproved,
+          extra_hours_status: overallStatus,
+          reviewer_name: reviewerName
+        })
+      }).catch((err) => console.warn('Employee extra hours review push notify failed:', err));
+    }
+
+    return {
+      success: true,
+      data: updatePayload
+    };
   },
 
   deleteAttendanceLog: async (id: string) => {
@@ -4984,9 +5300,7 @@ export const api = {
   getStockBalances: async (branch?: string, location?: string) => {
     const rid = getRestaurantId();
     const [balRes, branchesRes, locsRes] = await Promise.all([
-      rid
-        ? supabase.from('inventory_stock_balances').select('*').eq('restaurant_id', rid).order('item_name')
-        : supabase.from('inventory_stock_balances').select('*').order('item_name'),
+      fetchAllStockBalanceRows(rid, true),
       supabase.from('branches').select('id, name'),
       supabase.from('inventory_locations').select('id, name')
     ]);
@@ -5048,9 +5362,7 @@ export const api = {
     const actor = options.created_by || 'Admin';
 
     const [balRes, branchesRes, locsRes] = await Promise.all([
-      rid
-        ? supabase.from('inventory_stock_balances').select('*').eq('restaurant_id', rid)
-        : supabase.from('inventory_stock_balances').select('*'),
+      fetchAllStockBalanceRows(rid, false),
       rid
         ? supabase.from('branches').select('id, name').eq('restaurant_id', rid)
         : supabase.from('branches').select('id, name'),
@@ -5351,16 +5663,24 @@ export const api = {
             })
           );
         }
-        // 4. Reconcile count (default to true when status is Completed or auto_reconcile is set)
+        // 4. Directly replace live stock balances for counted items (avoids old RPC addition bug when theoretical_qty_as_of = 0)
         if (header.auto_reconcile !== false) {
-          await supabase.rpc('process_stock_count_reconciliation', {
-            p_count_header_id: countId,
-            p_user_id: header.user_id || null,
-            p_user_name: header.counted_by || header.user || 'Admin'
-          });
-          await supabase
+          const { data: countedRows } = await supabase
             .from('inventory_counts')
-            .update({ status: 'Completed', updated_at: nowIso })
+            .select('id')
+            .eq('count_id', countId)
+            .not('count_qty', 'is', null);
+          const countedIds = (countedRows || []).map((r: any) => String(r.id));
+          if (countedIds.length > 0) {
+            await api.approveStockCountItems(
+              countedIds,
+              header.user_id || undefined,
+              header.counted_by || header.user || 'Admin'
+            );
+          }
+          await supabase
+            .from('inventory_count_headers')
+            .update({ status: 'Completed', count_status: 'RECONCILED', last_updated: nowIso })
             .eq('count_id', countId);
         }
         return { success: true, id: countId };
@@ -5418,14 +5738,115 @@ export const api = {
 
     if (error) {
       // Fallback for transition compatibility if new RPC is not yet present on target
-      if (error.message?.includes('function public.approve_and_reconcile_stock_count') && error.message?.includes('does not exist')) {
+      const msg = String(error.message || '');
+      if (
+        msg.includes('approve_and_reconcile_stock_count') &&
+        (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('Could not find the function'))
+      ) {
+        // Backfill missing branch_id / location_id on header & counted lines (e.g. mobile "All Locations" counts)
+        const rid = getRestaurantId() || '79256f11-a9f8-4fec-901d-69baf929762d';
+        const [hdrFullRes, branchesRes, locsRes, itemsRes, countRowsRes] = await Promise.all([
+          supabase.from('inventory_count_headers').select('*').eq('count_id', countId).maybeSingle(),
+          supabase.from('branches').select('id, name').eq('restaurant_id', rid),
+          supabase.from('inventory_locations').select('id, name, branch, department').or(`restaurant_id.eq.${rid},restaurant_id.is.null`),
+          supabase.from('items').select('id, name, unit, base_unit, department, sub_department, default_inventory_location_id, inventory_location, price_usd').eq('restaurant_id', rid),
+          supabase.from('inventory_counts').select('*').eq('count_id', countId)
+        ]);
+
+        const hdrFull = hdrFullRes.data;
+        const allBranches = branchesRes.data || [];
+        const allLocs = locsRes.data || [];
+        const allItems = itemsRes.data || [];
+        const countRows = countRowsRes.data || [];
+
+        const matchedBranch = allBranches.find((b: any) =>
+          (hdrFull?.branch_id && b.id === hdrFull.branch_id) ||
+          (hdrFull?.branch && b.name?.toLowerCase() === String(hdrFull.branch).toLowerCase())
+        ) || allBranches[0];
+        const resolvedBranchId = hdrFull?.branch_id || matchedBranch?.id || null;
+        const resolvedBranchName = matchedBranch?.name || hdrFull?.branch || 'Badaro';
+
+        const branchLocs = allLocs.filter((l: any) => !l.branch || l.branch.toLowerCase() === resolvedBranchName.toLowerCase());
+        const candidateLocs = branchLocs.length > 0 ? branchLocs : allLocs;
+        const deptLoc = candidateLocs.find((l: any) => hdrFull?.department && (l.department || '').toLowerCase() === String(hdrFull.department).toLowerCase());
+        const exactHdrLoc = candidateLocs.find((l: any) => hdrFull?.location && l.name?.toLowerCase() === String(hdrFull.location).toLowerCase());
+        const resolvedHdrLocId = hdrFull?.location_id || exactHdrLoc?.id || deptLoc?.id || candidateLocs[0]?.id || null;
+
+        if (hdrFull && (!hdrFull.branch_id || !hdrFull.location_id)) {
+          const hdrUpdate: Record<string, any> = {};
+          if ('branch_id' in hdrFull && !hdrFull.branch_id && resolvedBranchId) hdrUpdate.branch_id = resolvedBranchId;
+          if ('location_id' in hdrFull && !hdrFull.location_id && resolvedHdrLocId) hdrUpdate.location_id = resolvedHdrLocId;
+          if ('restaurant_id' in hdrFull && !hdrFull.restaurant_id) hdrUpdate.restaurant_id = rid;
+          if (Object.keys(hdrUpdate).length > 0) {
+            await supabase
+              .from('inventory_count_headers')
+              .update(hdrUpdate)
+              .eq('count_id', countId);
+          }
+        }
+
+        // Sync actual_count_qty, branch_id, location_id, item_id on counted lines + ensure baseline stock balance
+        for (const row of countRows) {
+          const isCounted = row.count_qty !== null && row.count_qty !== undefined;
+          const matchedItem = allItems.find((i: any) =>
+            (row.item_id && i.id === row.item_id) ||
+            (row.item && i.name?.toLowerCase() === String(row.item).toLowerCase()) ||
+            (row.item_name && i.name?.toLowerCase() === String(row.item_name).toLowerCase())
+          );
+          const rowItemId = row.item_id || matchedItem?.id || null;
+          const itemLoc =
+            (row.location_id && candidateLocs.find((l: any) => l.id === row.location_id)) ||
+            (matchedItem?.default_inventory_location_id && candidateLocs.find((l: any) => l.id === matchedItem.default_inventory_location_id)) ||
+            (matchedItem?.department && candidateLocs.find((l: any) => (l.department || '').toLowerCase() === matchedItem.department.toLowerCase())) ||
+            candidateLocs.find((l: any) => l.id === resolvedHdrLocId) ||
+            candidateLocs[0];
+          const rowLocId = row.location_id || itemLoc?.id || resolvedHdrLocId;
+
+          const rowUpdate: Record<string, any> = {};
+          if (isCounted && 'actual_count_qty' in row && row.actual_count_qty === null) rowUpdate.actual_count_qty = Math.max(0, Number(row.count_qty));
+          if ('branch_id' in row && !row.branch_id && resolvedBranchId) rowUpdate.branch_id = resolvedBranchId;
+          if ('location_id' in row && !row.location_id && rowLocId) rowUpdate.location_id = rowLocId;
+          if ('item_id' in row && !row.item_id && rowItemId) rowUpdate.item_id = rowItemId;
+          if (Object.keys(rowUpdate).length > 0) {
+            await supabase.from('inventory_counts').update(rowUpdate).eq('id', row.id);
+          }
+
+          if (isCounted && rowItemId && resolvedBranchId && rowLocId) {
+            await supabase.from('inventory_stock_balances').upsert({
+              restaurant_id: rid,
+              branch_id: resolvedBranchId,
+              branch: resolvedBranchName,
+              location_id: rowLocId,
+              location: itemLoc?.name || hdrFull?.location || 'Main Kitchen',
+              item_id: rowItemId,
+              item_name: matchedItem?.name || row.item || row.item_name,
+              department: matchedItem?.department || row.department || hdrFull?.department || 'General',
+              sub_department: matchedItem?.sub_department || null,
+              unit: matchedItem?.base_unit || matchedItem?.unit || row.unit || 'pcs',
+              current_stock: 0,
+              unit_cost: Number(matchedItem?.price_usd || row.unit_cost || 0)
+            }, { onConflict: 'restaurant_id,branch_id,location_id,item_id', ignoreDuplicates: true });
+          }
+        }
+
         const legacyRes = await supabase.rpc('process_stock_count_reconciliation', {
           p_count_header_id: countId,
           p_user_id: userId || null,
           p_user_name: userName || 'Admin'
         });
         if (legacyRes.error) return { success: false, error: legacyRes.error.message };
-        return legacyRes.data;
+
+        const doneIso = new Date().toISOString();
+        await supabase
+          .from('inventory_counts')
+          .update({ status: 'Completed', updated_at: doneIso })
+          .eq('count_id', countId);
+        await supabase
+          .from('inventory_count_headers')
+          .update({ status: 'Completed', count_status: 'RECONCILED', last_updated: doneIso })
+          .eq('count_id', countId);
+
+        return legacyRes.data || { success: true };
       }
       return { success: false, error: error.message };
     }
@@ -5435,6 +5856,158 @@ export const api = {
     }
 
     return data;
+  },
+
+  approveStockCountItems: async (
+    rowIds: string[],
+    userId?: string,
+    userName?: string
+  ) => {
+    if (!rowIds || rowIds.length === 0) {
+      return { success: false, error: 'No items selected for approval.' };
+    }
+    const rid = getRestaurantId() || '79256f11-a9f8-4fec-901d-69baf929762d';
+    const [rowsRes, branchesRes, locsRes, itemsRes] = await Promise.all([
+      supabase.from('inventory_counts').select('*').in('id', rowIds),
+      supabase.from('branches').select('id, name').eq('restaurant_id', rid),
+      supabase.from('inventory_locations').select('id, name, branch, department').or(`restaurant_id.eq.${rid},restaurant_id.is.null`),
+      supabase.from('items').select('id, name, unit, base_unit, department, sub_department, default_inventory_location_id, inventory_location, price_usd').eq('restaurant_id', rid)
+    ]);
+
+    if (rowsRes.error) return { success: false, error: rowsRes.error.message };
+    const rows = rowsRes.data || [];
+    if (rows.length === 0) return { success: false, error: 'Selected stock count items not found.' };
+
+    const allBranches = branchesRes.data || [];
+    const allLocs = locsRes.data || [];
+    const allItems = itemsRes.data || [];
+    const nowIso = new Date().toISOString();
+    const touchedCountIds = new Set<string>();
+    let approvedCount = 0;
+
+    for (const row of rows) {
+      if (row.count_qty === null || row.count_qty === undefined) continue;
+      const newQty = Math.max(0, Number(row.count_qty));
+      const matchedBranch = allBranches.find((b: any) =>
+        (row.branch_id && b.id === row.branch_id) ||
+        (row.branch && b.name?.toLowerCase() === String(row.branch).toLowerCase())
+      ) || allBranches[0];
+      const branchId = row.branch_id || matchedBranch?.id || null;
+      const branchName = matchedBranch?.name || row.branch || 'Badaro';
+
+      const branchLocs = allLocs.filter((l: any) => !l.branch || l.branch.toLowerCase() === branchName.toLowerCase());
+      const candidateLocs = branchLocs.length > 0 ? branchLocs : allLocs;
+
+      const matchedItem = allItems.find((i: any) =>
+        (row.item_id && i.id === row.item_id) ||
+        (row.item && i.name?.toLowerCase() === String(row.item).toLowerCase()) ||
+        (row.item_name && i.name?.toLowerCase() === String(row.item_name).toLowerCase())
+      );
+      const itemId = row.item_id || matchedItem?.id || null;
+      const itemName = matchedItem?.name || row.item || row.item_name || 'Item';
+      const baseUnit = matchedItem?.base_unit || matchedItem?.unit || row.unit || 'pcs';
+      const unitCost = Number(matchedItem?.price_usd || row.unit_cost || 0);
+
+      const matchedLoc =
+        (row.location_id && candidateLocs.find((l: any) => l.id === row.location_id)) ||
+        (matchedItem?.default_inventory_location_id && candidateLocs.find((l: any) => l.id === matchedItem.default_inventory_location_id)) ||
+        (row.location && candidateLocs.find((l: any) => l.name?.toLowerCase() === String(row.location).toLowerCase())) ||
+        (matchedItem?.department && candidateLocs.find((l: any) => (l.department || '').toLowerCase() === matchedItem.department.toLowerCase())) ||
+        candidateLocs[0];
+      const locationId = row.location_id || matchedLoc?.id || null;
+      const locationName = matchedLoc?.name || row.location || 'Main Kitchen';
+
+      if (itemId && branchId && locationId) {
+        const { data: existingBal } = await supabase
+          .from('inventory_stock_balances')
+          .select('id, current_stock, unit_cost')
+          .eq('restaurant_id', rid)
+          .eq('branch_id', branchId)
+          .eq('location_id', locationId)
+          .eq('item_id', itemId)
+          .maybeSingle();
+
+        const prevQty = Number(existingBal?.current_stock || 0);
+        const delta = newQty - prevQty;
+        const resolvedCost = Number(existingBal?.unit_cost || unitCost || 0);
+
+        const { error: balErr } = await supabase.from('inventory_stock_balances').upsert({
+          restaurant_id: rid,
+          branch_id: branchId,
+          branch: branchName,
+          location_id: locationId,
+          location: locationName,
+          item_id: itemId,
+          item_name: itemName,
+          department: matchedItem?.department || row.department || 'General',
+          sub_department: matchedItem?.sub_department || null,
+          unit: baseUnit,
+          current_stock: newQty,
+          unit_cost: resolvedCost,
+          negative_stock: newQty < 0,
+          last_updated: nowIso,
+          updated_at: nowIso
+        }, { onConflict: 'restaurant_id,branch_id,location_id,item_id' });
+        if (balErr) return { success: false, error: balErr.message };
+
+        if (delta !== 0) {
+          await supabase.from('inventory_movements').insert([{
+            restaurant_id: rid,
+            branch_id: branchId,
+            location_id: String(locationId),
+            catalog_item_id: itemId,
+            movement_type: 'COUNT_ADJUSTMENT',
+            source_type: 'STOCK_COUNT',
+            source_id: String(row.count_id || row.id),
+            source_line_id: String(row.id),
+            quantity_delta: delta,
+            unit: baseUnit,
+            unit_cost: resolvedCost,
+            notes: `Stock count approved (${prevQty} -> ${newQty} ${baseUnit})`,
+            created_by: userName || 'Admin',
+            created_at: nowIso
+          }]);
+        }
+      }
+
+      const rowUpdate: Record<string, any> = {
+        status: 'Completed',
+      };
+      if ('actual_count_qty' in row) rowUpdate.actual_count_qty = newQty;
+      if ('branch_id' in row && branchId) rowUpdate.branch_id = branchId;
+      if ('location_id' in row && locationId) rowUpdate.location_id = locationId;
+      if ('item_id' in row && itemId) rowUpdate.item_id = itemId;
+      if ('updated_at' in row) rowUpdate.updated_at = nowIso;
+
+      const { error: updErr } = await supabase
+        .from('inventory_counts')
+        .update(rowUpdate)
+        .eq('id', row.id);
+      if (updErr) return { success: false, error: updErr.message };
+
+      approvedCount++;
+      if (row.count_id) touchedCountIds.add(String(row.count_id));
+    }
+
+    // If all counted items in a sheet are now Completed, mark its header Completed / RECONCILED
+    for (const cid of touchedCountIds) {
+      const { data: remaining } = await supabase
+        .from('inventory_counts')
+        .select('id, status')
+        .eq('count_id', cid)
+        .not('count_qty', 'is', null);
+      const allDone = (remaining || []).length > 0 && (remaining || []).every(
+        (r: any) => ['completed', 'submitted', 'reconciled'].includes(String(r.status || '').toLowerCase())
+      );
+      if (allDone) {
+        await supabase
+          .from('inventory_count_headers')
+          .update({ status: 'Completed', count_status: 'RECONCILED', last_updated: nowIso })
+          .eq('count_id', cid);
+      }
+    }
+
+    return { success: true, approvedCount };
   },
 
   updateStockCountQty: async (id: string, actualQty: number) => {
