@@ -48,6 +48,11 @@ export default function AttendanceAdjustmentModal({
   const [approvedAfter, setApprovedAfter] = useState<string>('0');
   const [extraReviewNotes, setExtraReviewNotes] = useState('');
 
+  // Missing / Short Hours & Absent Day Deduction Approval state
+  const [missingStatus, setMissingStatus] = useState<'none' | 'pending' | 'approved' | 'excused'>('none');
+  const [approvedMissingHours, setApprovedMissingHours] = useState<string>('0');
+  const [absenceStatus, setAbsenceStatus] = useState<'none' | 'pending' | 'approved' | 'excused'>('none');
+
   useEffect(() => {
     if (isOpen && record) {
       // Load actual punches without inventing unrecorded punch out
@@ -73,6 +78,32 @@ export default function AttendanceAdjustmentModal({
         )
       );
       setExtraReviewNotes(record.extra_hours_review_notes || '');
+
+      const detectedShort =
+        record.scheduled_hours > 0 && record.actual_hours > 0 && record.scheduled_hours - record.actual_hours >= 0.25
+          ? Math.round((record.scheduled_hours - record.actual_hours) * 100) / 100
+          : Number(record.raw_punch?.missing_hours || 0);
+      setMissingStatus(
+        detectedShort > 0
+          ? (record.raw_punch?.missing_hours_status && record.raw_punch.missing_hours_status !== 'none'
+              ? record.raw_punch.missing_hours_status
+              : 'pending')
+          : 'none'
+      );
+      setApprovedMissingHours(
+        String(
+          record.raw_punch?.missing_hours_status === 'approved'
+            ? record.raw_punch.approved_missing_hours
+            : detectedShort
+        )
+      );
+      setAbsenceStatus(
+        record.status === 'ABSENT'
+          ? (record.raw_schedule?.absence_deduction_status && record.raw_schedule.absence_deduction_status !== 'none'
+              ? record.raw_schedule.absence_deduction_status
+              : 'pending')
+          : 'none'
+      );
     }
   }, [isOpen, record]);
 
@@ -119,6 +150,21 @@ export default function AttendanceAdjustmentModal({
   const computedApprovedAfter =
     effectiveAfterStatus === 'approved' ? Math.max(0, parseFloat(approvedAfter) || 0) : 0;
   const computedApprovedTotal = Math.round((computedApprovedBefore + computedApprovedAfter) * 100) / 100;
+
+  // Live missing / short hours calculation (actual < scheduled by >= 15 mins)
+  const liveMissingHours = (() => {
+    if (!punchIn || !punchOut || !record.scheduled_hours) return 0;
+    const inMs = new Date(punchIn).getTime();
+    const outMs = new Date(punchOut).getTime();
+    if (isNaN(inMs) || isNaN(outMs) || outMs <= inMs) return 0;
+    const workedHrs = Math.round(((outMs - inMs) / 3600000) * 100) / 100;
+    const diff = Math.round((record.scheduled_hours - workedHrs) * 100) / 100;
+    return diff >= 0.25 ? diff : 0;
+  })();
+  const effectiveMissingStatus: 'none' | 'pending' | 'approved' | 'excused' =
+    liveMissingHours > 0 ? (missingStatus === 'none' ? 'pending' : missingStatus) : 'none';
+  const computedApprovedMissing =
+    effectiveMissingStatus === 'approved' ? Math.max(0, parseFloat(approvedMissingHours) || 0) : 0;
 
   const handleSetToScheduled = () => {
     if (record.scheduled_start) {
@@ -172,6 +218,23 @@ export default function AttendanceAdjustmentModal({
       ? `${managerNotes.trim()}` 
       : auditAction;
 
+    // If this is an ABSENT day with no punch entered, save absence deduction approval directly on employee_schedules
+    if (!punchInIso && !punchOutIso && !record.raw_punch?.id && record.status === 'ABSENT' && record.raw_schedule?.id) {
+      const absRes = await api.reviewAbsenceDeduction({
+        scheduleId: record.raw_schedule.id,
+        status: absenceStatus === 'none' ? 'pending' : absenceStatus,
+        reviewerName: managerName
+      });
+      setSaving(false);
+      if (!absRes.success) {
+        alert(`Error saving absence deduction status: ${absRes.error}`);
+        return;
+      }
+      onSaved();
+      onClose();
+      return;
+    }
+
     const overallExtraStatus = deriveExtraHoursOverallStatus(
       effectiveBeforeStatus,
       effectiveAfterStatus,
@@ -205,6 +268,15 @@ export default function AttendanceAdjustmentModal({
       approved_extra_hours_before: computedApprovedBefore,
       approved_extra_hours_after: computedApprovedAfter,
       approved_extra_hours: computedApprovedTotal,
+      missing_hours: liveMissingHours,
+      missing_hours_status: effectiveMissingStatus,
+      approved_missing_hours: computedApprovedMissing,
+      ...(effectiveMissingStatus === 'approved' || effectiveMissingStatus === 'excused'
+        ? {
+            missing_hours_reviewed_by: managerName,
+            missing_hours_reviewed_at: new Date().toISOString()
+          }
+        : {}),
       ...(hasExtraReviewDecision
         ? {
             extra_hours_reviewed_by: managerName,
@@ -629,6 +701,115 @@ export default function AttendanceAdjustmentModal({
                   <div style={{ fontSize: '11px', color: '#6d28d9', marginTop: '4px' }}>
                     Last reviewed by {record.extra_hours_reviewed_by}
                     {record.extra_hours_reviewed_at ? ` on ${new Date(record.extra_hours_reviewed_at).toLocaleString()}` : ''}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Missing / Short Hours or Absent Day Deduction Approval */}
+          {(liveMissingHours > 0 || (record.status === 'ABSENT' && !punchIn)) && (
+            <div style={{ padding: '12px 14px', backgroundColor: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#92400e' }}>
+                    {record.status === 'ABSENT' && !punchIn ? 'Absent Day Salary Deduction' : 'Missing / Short Hours Deduction'}
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#b45309' }}>
+                    {record.status === 'ABSENT' && !punchIn
+                      ? 'Deducted from Expected Salary only once approved by Admin/Manager'
+                      : `Detected short by ${liveMissingHours.toFixed(2)} hrs (deducted only once approved)`}
+                  </div>
+                </div>
+
+                {record.status === 'ABSENT' && !punchIn ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setAbsenceStatus('approved')}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: absenceStatus === 'approved' ? '1px solid #dc2626' : '1px solid #cbd5e1',
+                        backgroundColor: absenceStatus === 'approved' ? '#fee2e2' : '#ffffff',
+                        color: absenceStatus === 'approved' ? '#b91c1c' : '#475569'
+                      }}
+                    >
+                      Approve Deduction
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAbsenceStatus('excused')}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: absenceStatus === 'excused' ? '1px solid #16a34a' : '1px solid #cbd5e1',
+                        backgroundColor: absenceStatus === 'excused' ? '#dcfce7' : '#ffffff',
+                        color: absenceStatus === 'excused' ? '#15803d' : '#475569'
+                      }}
+                    >
+                      Excuse (No Deduction)
+                    </button>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="24"
+                      value={approvedMissingHours}
+                      onChange={(e) => {
+                        setApprovedMissingHours(e.target.value);
+                        setMissingStatus('approved');
+                      }}
+                      style={{ width: '70px', padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
+                    />
+                    <span style={{ fontSize: '11px', color: '#92400e' }}>hrs</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!parseFloat(approvedMissingHours)) setApprovedMissingHours(String(liveMissingHours));
+                        setMissingStatus('approved');
+                      }}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: effectiveMissingStatus === 'approved' ? '1px solid #dc2626' : '1px solid #cbd5e1',
+                        backgroundColor: effectiveMissingStatus === 'approved' ? '#fee2e2' : '#ffffff',
+                        color: effectiveMissingStatus === 'approved' ? '#b91c1c' : '#475569'
+                      }}
+                    >
+                      Approve Deduction
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMissingStatus('excused');
+                        setApprovedMissingHours('0');
+                      }}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        border: effectiveMissingStatus === 'excused' ? '1px solid #16a34a' : '1px solid #cbd5e1',
+                        backgroundColor: effectiveMissingStatus === 'excused' ? '#dcfce7' : '#ffffff',
+                        color: effectiveMissingStatus === 'excused' ? '#15803d' : '#475569'
+                      }}
+                    >
+                      Excuse
+                    </button>
                   </div>
                 )}
               </div>

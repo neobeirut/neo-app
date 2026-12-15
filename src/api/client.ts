@@ -5102,7 +5102,12 @@ export const api = {
       'extra_hours_reviewed_by',
       'extra_hours_reviewed_at',
       'extra_hours_review_notes',
-      'extra_hours_notified_at'
+      'extra_hours_notified_at',
+      'missing_hours',
+      'missing_hours_status',
+      'approved_missing_hours',
+      'missing_hours_reviewed_by',
+      'missing_hours_reviewed_at'
     ];
 
     let res: any;
@@ -5257,6 +5262,27 @@ export const api = {
       success: true,
       data: updatePayload
     };
+  },
+
+  reviewAbsenceDeduction: async ({
+    scheduleId,
+    status,
+    reviewerName
+  }: {
+    scheduleId: string;
+    status: 'pending' | 'approved' | 'excused';
+    reviewerName: string;
+  }) => {
+    const { error } = await supabase
+      .from('employee_schedules')
+      .update({
+        absence_deduction_status: status,
+        absence_reviewed_by: reviewerName,
+        absence_reviewed_at: new Date().toISOString()
+      })
+      .eq('id', scheduleId);
+    if (error) return { success: false, error: error.message };
+    return { success: true };
   },
 
   deleteAttendanceLog: async (id: string) => {
