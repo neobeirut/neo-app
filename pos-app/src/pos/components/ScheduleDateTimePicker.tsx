@@ -6,6 +6,7 @@ export interface ScheduleDateTimePickerProps {
   time: string; // HH:mm (24h) or ""
   onDateChange: (nextDate: string) => void;
   onTimeChange: (nextTime: string) => void;
+  onScheduleComplete?: (nextDate: string, nextTime: string) => void;
   minDate?: string; // YYYY-MM-DD (defaults to today)
 }
 
@@ -49,6 +50,7 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
   time,
   onDateChange,
   onTimeChange,
+  onScheduleComplete,
   minDate
 }) => {
   const todayIso = useMemo(() => toIsoDate(new Date()), []);
@@ -141,6 +143,9 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
       setOpenPanel("time");
     } else {
       setOpenPanel(null);
+      if (iso > todayIso || Boolean(time.trim())) {
+        onScheduleComplete?.(iso, time);
+      }
     }
   };
 
@@ -431,7 +436,12 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setOpenPanel(null)}
+              onClick={() => {
+                setOpenPanel(null);
+                if (Boolean(time.trim()) || (date && date > todayIso)) {
+                  onScheduleComplete?.(date, time);
+                }
+              }}
               className="px-3 py-1 rounded-lg bg-[#1e5c4f] hover:bg-[#16473D] text-white text-[11px] font-black flex items-center gap-1 transition cursor-pointer shadow-xs"
             >
               <Check className="w-3.5 h-3.5" />
