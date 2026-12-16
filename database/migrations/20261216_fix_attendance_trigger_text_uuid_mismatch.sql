@@ -1,14 +1,14 @@
 -- ============================================================================
 -- Hotfix: Fix "operator does not exist: text = uuid" on Punch In / Punch Out
+--         and Monthly Earnings RPC
 -- Date: 2026-12-16
 -- Cause:
---   employee_schedules.restaurant_id is TEXT while employee_attendance.restaurant_id
---   is UUID. Comparing `restaurant_id = NEW.restaurant_id` inside the BEFORE INSERT
---   / BEFORE UPDATE triggers on employee_attendance raised:
---     ERROR: operator does not exist: text = uuid
+--   employee_schedules.employee_id & employee_schedules.restaurant_id are TEXT,
+--   while employee_attendance.employee_id, employee_attendance.restaurant_id,
+--   and employees.employee_id are UUID.
 -- Fix:
---   Cast both sides to TEXT (`restaurant_id::TEXT = NEW.restaurant_id::TEXT`)
---   in all three attendance trigger functions.
+--   Cast both sides to TEXT (`::TEXT`) for all employee_id and restaurant_id
+--   comparisons in the attendance triggers and monthly earnings RPC.
 -- ============================================================================
 
 -- 1. Fix calculate_attendance_extra_hours()
@@ -52,7 +52,7 @@ BEGIN
     SELECT start_time, end_time
     INTO v_sched
     FROM public.employee_schedules
-    WHERE employee_id = NEW.employee_id
+    WHERE employee_id::TEXT = NEW.employee_id::TEXT
       AND date = v_shift_date
       AND assignment_type = 'shift'
       AND start_time IS NOT NULL
@@ -204,7 +204,7 @@ BEGIN
   SELECT NULLIF(TRIM(COALESCE(first_name, '') || ' ' || COALESCE(last_name, '')), '')
   INTO v_emp_name
   FROM public.employees
-  WHERE employee_id = NEW.employee_id
+  WHERE employee_id::TEXT = NEW.employee_id::TEXT
   LIMIT 1;
   v_emp_name := COALESCE(v_emp_name, 'Employee');
 
@@ -297,7 +297,7 @@ BEGIN
     ) VALUES (
       NEW.restaurant_id::TEXT,
       NEW.id,
-      NEW.employee_id,
+      NEW.employee_id::TEXT,
       v_emp_name,
       NEW.branch,
       v_shift_date,
@@ -352,7 +352,7 @@ BEGIN
     SELECT start_time, end_time
     INTO v_sched
     FROM public.employee_schedules
-    WHERE employee_id = NEW.employee_id
+    WHERE employee_id::TEXT = NEW.employee_id::TEXT
       AND date = v_shift_date
       AND assignment_type = 'shift'
       AND start_time IS NOT NULL
@@ -397,5 +397,240 @@ BEGIN
   END IF;
 
   RETURN NEW;
+END;
+$$;
+
+-- 4. Fix get_employee_monthly_earnings_summary()
+CREATE OR REPLACE FUNCTION public.get_employee_monthly_earnings_summary(
+  p_employee_id TEXT,
+  p_year INT DEFAULT EXTRACT(YEAR FROM (NOW() AT TIME ZONE 'Asia/Beirut'))::INT,
+  p_month INT DEFAULT EXTRACT(MONTH FROM (NOW() AT TIME ZONE 'Asia/Beirut'))::INT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  v_tz TEXT := 'Asia/Beirut';
+  v_month_start DATE := make_date(p_year, p_month, 1);
+  v_month_end DATE := (make_date(p_year, p_month, 1) + INTERVAL '1 month - 1 day')::DATE;
+  v_today DATE := (NOW() AT TIME ZONE v_tz)::DATE;
+  v_emp RECORD;
+  v_salary_type TEXT;
+  v_monthly_salary NUMERIC := 0;
+  v_default_daily_hours NUMERIC := 9;
+  v_working_days_per_week NUMERIC := 6;
+  v_hourly_rate NUMERIC := 0;
+  v_daily_rate NUMERIC := 0;
+  v_worked_hours_month NUMERIC := 0;
+  v_regular_hours_month NUMERIC := 0;
+  v_scheduled_hours_month NUMERIC := 0;
+  v_approved_extra_hours NUMERIC := 0;
+  v_pending_extra_hours NUMERIC := 0;
+  v_approved_missing_hours NUMERIC := 0;
+  v_pending_missing_hours NUMERIC := 0;
+  v_approved_absent_days INT := 0;
+  v_pending_absent_days INT := 0;
+  v_actual_salary_base NUMERIC := 0;
+  v_extra_hours_pay NUMERIC := 0;
+  v_missing_deduction NUMERIC := 0;
+  v_expected_salary NUMERIC := 0;
+  v_daily_records JSONB := '[]'::JSONB;
+BEGIN
+  SELECT *
+  INTO v_emp
+  FROM public.employees
+  WHERE employee_id::TEXT = p_employee_id::TEXT
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('error', 'Employee not found');
+  END IF;
+
+  v_salary_type := COALESCE(NULLIF(TRIM(v_emp.salary_type), ''), 'Monthly');
+  v_default_daily_hours := GREATEST(1, COALESCE(NULLIF(v_emp.default_daily_hours::NUMERIC, 0), 9));
+  v_working_days_per_week := GREATEST(1, COALESCE(NULLIF(v_emp.working_days_per_week::NUMERIC, 0), 6));
+
+  IF LOWER(v_salary_type) = 'hourly' THEN
+    v_hourly_rate := COALESCE(v_emp.hourly_rate::NUMERIC, 0);
+    v_daily_rate := ROUND((v_hourly_rate * v_default_daily_hours)::NUMERIC, 2);
+  ELSE
+    v_monthly_salary := COALESCE(v_emp.salary::NUMERIC, 0);
+    v_daily_rate := ROUND((v_monthly_salary / 26.0)::NUMERIC, 2);
+    v_hourly_rate := ROUND((v_daily_rate / v_default_daily_hours)::NUMERIC, 4);
+  END IF;
+
+  WITH month_punches AS (
+    SELECT
+      ea.id AS attendance_id,
+      (ea.punch_in AT TIME ZONE v_tz)::DATE AS shift_date,
+      ea.punch_in,
+      ea.punch_out,
+      CASE
+        WHEN ea.punch_out IS NOT NULL THEN
+          ROUND(GREATEST(0, EXTRACT(EPOCH FROM (ea.punch_out - ea.punch_in)) / 3600.0)::NUMERIC, 2)
+        ELSE
+          ROUND(GREATEST(0, EXTRACT(EPOCH FROM (NOW() - ea.punch_in)) / 3600.0)::NUMERIC, 2)
+      END AS worked_hours,
+      COALESCE(ea.extra_hours_before, 0) AS extra_hours_before,
+      COALESCE(ea.extra_hours_after, 0) AS extra_hours_after,
+      COALESCE(ea.extra_hours_total, 0) AS extra_hours_total,
+      COALESCE(ea.approved_extra_hours, 0) AS approved_extra_hours,
+      COALESCE(ea.extra_hours_status, 'none') AS extra_hours_status,
+      CASE WHEN ea.extra_hours_before_status = 'pending' THEN COALESCE(ea.extra_hours_before, 0) ELSE 0 END +
+      CASE WHEN ea.extra_hours_after_status = 'pending' THEN COALESCE(ea.extra_hours_after, 0) ELSE 0 END AS pending_extra_hours,
+      COALESCE(ea.missing_hours, 0) AS missing_hours,
+      COALESCE(ea.approved_missing_hours, 0) AS approved_missing_hours,
+      COALESCE(ea.missing_hours_status, 'none') AS missing_hours_status
+    FROM public.employee_attendance ea
+    WHERE ea.employee_id::TEXT = p_employee_id::TEXT
+      AND (ea.punch_in AT TIME ZONE v_tz)::DATE BETWEEN v_month_start AND v_month_end
+  ),
+  month_scheds AS (
+    SELECT
+      es.id AS schedule_id,
+      es.date AS shift_date,
+      es.assignment_type,
+      es.shift_name,
+      es.start_time,
+      es.end_time,
+      COALESCE(es.absence_deduction_status, 'none') AS absence_deduction_status,
+      CASE
+        WHEN es.assignment_type = 'shift' AND es.start_time IS NOT NULL AND es.end_time IS NOT NULL THEN
+          ROUND((
+            CASE
+              WHEN es.end_time::TIME <= es.start_time::TIME THEN
+                EXTRACT(EPOCH FROM ((es.end_time::TIME - es.start_time::TIME) + INTERVAL '24 hours')) / 3600.0
+              ELSE
+                EXTRACT(EPOCH FROM (es.end_time::TIME - es.start_time::TIME)) / 3600.0
+            END
+          )::NUMERIC, 2)
+        ELSE 0
+      END AS scheduled_hours
+    FROM public.employee_schedules es
+    WHERE es.employee_id::TEXT = p_employee_id::TEXT
+      AND es.date BETWEEN v_month_start AND v_month_end
+  ),
+  combined AS (
+    SELECT
+      COALESCE(p.shift_date, s.shift_date) AS shift_date,
+      p.attendance_id,
+      s.schedule_id,
+      s.assignment_type,
+      s.shift_name,
+      s.start_time AS scheduled_start,
+      s.end_time AS scheduled_end,
+      COALESCE(s.scheduled_hours, 0) AS scheduled_hours,
+      p.punch_in,
+      p.punch_out,
+      COALESCE(p.worked_hours, 0) AS worked_hours,
+      COALESCE(p.extra_hours_before, 0) AS extra_hours_before,
+      COALESCE(p.extra_hours_after, 0) AS extra_hours_after,
+      COALESCE(p.extra_hours_total, 0) AS extra_hours_total,
+      COALESCE(p.approved_extra_hours, 0) AS approved_extra_hours,
+      COALESCE(p.pending_extra_hours, 0) AS pending_extra_hours,
+      COALESCE(p.extra_hours_status, 'none') AS extra_hours_status,
+      COALESCE(p.missing_hours, 0) AS missing_hours,
+      COALESCE(p.approved_missing_hours, 0) AS approved_missing_hours,
+      COALESCE(p.missing_hours_status, 'none') AS missing_hours_status,
+      (
+        s.assignment_type = 'shift'
+        AND p.attendance_id IS NULL
+        AND s.shift_date < v_today
+        AND COALESCE(v_emp.track_attendance, true) = true
+      ) AS is_absent,
+      COALESCE(s.absence_deduction_status, 'none') AS absence_deduction_status
+    FROM month_scheds s
+    FULL OUTER JOIN month_punches p ON p.shift_date = s.shift_date
+  )
+  SELECT
+    COALESCE(SUM(worked_hours), 0),
+    COALESCE(SUM(LEAST(worked_hours, CASE WHEN scheduled_hours > 0 THEN scheduled_hours ELSE worked_hours END)), 0),
+    COALESCE(SUM(scheduled_hours), 0),
+    COALESCE(SUM(approved_extra_hours), 0),
+    COALESCE(SUM(pending_extra_hours), 0),
+    COALESCE(SUM(CASE WHEN missing_hours_status = 'approved' THEN approved_missing_hours ELSE 0 END), 0),
+    COALESCE(SUM(CASE WHEN missing_hours_status = 'pending' THEN missing_hours ELSE 0 END), 0),
+    COUNT(*) FILTER (WHERE is_absent AND absence_deduction_status = 'approved'),
+    COUNT(*) FILTER (WHERE is_absent AND absence_deduction_status IN ('none', 'pending')),
+    COALESCE(
+      jsonb_agg(
+        jsonb_build_object(
+          'date', shift_date,
+          'attendance_id', attendance_id,
+          'shift_name', shift_name,
+          'scheduled_start', scheduled_start,
+          'scheduled_end', scheduled_end,
+          'scheduled_hours', scheduled_hours,
+          'punch_in', punch_in,
+          'punch_out', punch_out,
+          'worked_hours', worked_hours,
+          'extra_hours_before', extra_hours_before,
+          'extra_hours_after', extra_hours_after,
+          'approved_extra_hours', approved_extra_hours,
+          'pending_extra_hours', pending_extra_hours,
+          'extra_hours_status', extra_hours_status,
+          'missing_hours', missing_hours,
+          'approved_missing_hours', approved_missing_hours,
+          'missing_hours_status', missing_hours_status,
+          'is_absent', is_absent,
+          'absence_deduction_status', absence_deduction_status
+        )
+        ORDER BY shift_date DESC
+      ),
+      '[]'::JSONB
+    )
+  INTO
+    v_worked_hours_month,
+    v_regular_hours_month,
+    v_scheduled_hours_month,
+    v_approved_extra_hours,
+    v_pending_extra_hours,
+    v_approved_missing_hours,
+    v_pending_missing_hours,
+    v_approved_absent_days,
+    v_pending_absent_days,
+    v_daily_records
+  FROM combined;
+
+  v_extra_hours_pay := ROUND((v_approved_extra_hours * v_hourly_rate)::NUMERIC, 2);
+
+  v_missing_deduction := ROUND(
+    ((v_approved_absent_days * v_daily_rate) + (v_approved_missing_hours * v_hourly_rate))::NUMERIC,
+    2
+  );
+
+  IF LOWER(v_salary_type) = 'hourly' THEN
+    v_actual_salary_base := ROUND((v_regular_hours_month * v_hourly_rate)::NUMERIC, 2);
+  ELSE
+    v_actual_salary_base := ROUND(v_monthly_salary::NUMERIC, 2);
+  END IF;
+
+  v_expected_salary := GREATEST(0, ROUND((v_actual_salary_base + v_extra_hours_pay - v_missing_deduction)::NUMERIC, 2));
+
+  RETURN jsonb_build_object(
+    'employee_id', p_employee_id,
+    'employee_name', TRIM(COALESCE(v_emp.first_name, '') || ' ' || COALESCE(v_emp.last_name, '')),
+    'year', p_year,
+    'month', p_month,
+    'salary_type', v_salary_type,
+    'hourly_rate', ROUND(v_hourly_rate::NUMERIC, 2),
+    'daily_rate', v_daily_rate,
+    'monthly_summary', jsonb_build_object(
+      'worked_hours_month', ROUND(v_worked_hours_month::NUMERIC, 2),
+      'scheduled_hours_month', ROUND(v_scheduled_hours_month::NUMERIC, 2),
+      'approved_extra_hours', ROUND(v_approved_extra_hours::NUMERIC, 2),
+      'pending_extra_hours', ROUND(v_pending_extra_hours::NUMERIC, 2),
+      'approved_missing_hours', ROUND(v_approved_missing_hours::NUMERIC, 2),
+      'pending_missing_hours', ROUND(v_pending_missing_hours::NUMERIC, 2),
+      'approved_absent_days', v_approved_absent_days,
+      'pending_absent_days', v_pending_absent_days,
+      'actual_salary_base', v_actual_salary_base,
+      'extra_hours_pay', v_extra_hours_pay,
+      'missing_deduction', v_missing_deduction,
+      'expected_salary', v_expected_salary
+    ),
+    'daily_records', v_daily_records
+  );
 END;
 $$;

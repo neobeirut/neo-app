@@ -73,7 +73,7 @@ BEGIN
     SELECT start_time, end_time
     INTO v_sched
     FROM public.employee_schedules
-    WHERE employee_id = NEW.employee_id
+    WHERE employee_id::TEXT = NEW.employee_id::TEXT
       AND date = v_shift_date
       AND assignment_type = 'shift'
       AND start_time IS NOT NULL
@@ -170,7 +170,7 @@ BEGIN
   SELECT *
   INTO v_emp
   FROM public.employees
-  WHERE employee_id = p_employee_id
+  WHERE employee_id::TEXT = p_employee_id::TEXT
   LIMIT 1;
 
   IF NOT FOUND THEN
@@ -213,7 +213,7 @@ BEGIN
       COALESCE(ea.approved_missing_hours, 0) AS approved_missing_hours,
       COALESCE(ea.missing_hours_status, 'none') AS missing_hours_status
     FROM public.employee_attendance ea
-    WHERE ea.employee_id = p_employee_id
+    WHERE ea.employee_id::TEXT = p_employee_id::TEXT
       AND (ea.punch_in AT TIME ZONE v_tz)::DATE BETWEEN v_month_start AND v_month_end
   ),
   month_scheds AS (
@@ -238,7 +238,7 @@ BEGIN
         ELSE 0
       END AS scheduled_hours
     FROM public.employee_schedules es
-    WHERE es.employee_id = p_employee_id
+    WHERE es.employee_id::TEXT = p_employee_id::TEXT
       AND es.date BETWEEN v_month_start AND v_month_end
   ),
   combined AS (

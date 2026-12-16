@@ -132,7 +132,7 @@ BEGIN
     SELECT start_time, end_time
     INTO v_sched
     FROM public.employee_schedules
-    WHERE employee_id = NEW.employee_id
+    WHERE employee_id::TEXT = NEW.employee_id::TEXT
       AND date = v_shift_date
       AND assignment_type = 'shift'
       AND start_time IS NOT NULL
@@ -300,7 +300,7 @@ BEGIN
   SELECT NULLIF(TRIM(COALESCE(first_name, '') || ' ' || COALESCE(last_name, '')), '')
   INTO v_emp_name
   FROM public.employees
-  WHERE employee_id = NEW.employee_id
+  WHERE employee_id::TEXT = NEW.employee_id::TEXT
   LIMIT 1;
   v_emp_name := COALESCE(v_emp_name, 'Employee');
 
@@ -397,7 +397,7 @@ BEGIN
     ) VALUES (
       NEW.restaurant_id::TEXT,
       NEW.id,
-      NEW.employee_id,
+      NEW.employee_id::TEXT,
       v_emp_name,
       NEW.branch,
       v_shift_date,
