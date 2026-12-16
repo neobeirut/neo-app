@@ -137,7 +137,7 @@ BEGIN
       AND assignment_type = 'shift'
       AND start_time IS NOT NULL
       AND end_time IS NOT NULL
-      AND (NEW.restaurant_id IS NULL OR restaurant_id = NEW.restaurant_id)
+      AND (NEW.restaurant_id IS NULL OR restaurant_id::TEXT = NEW.restaurant_id::TEXT)
     ORDER BY created_at DESC
     LIMIT 1;
 
@@ -325,7 +325,7 @@ BEGIN
   FOR v_mgr IN
     SELECT id, name, role, branch
     FROM public.users
-    WHERE (NEW.restaurant_id IS NULL OR restaurant_id = NEW.restaurant_id)
+    WHERE (NEW.restaurant_id IS NULL OR restaurant_id::TEXT = NEW.restaurant_id::TEXT)
       AND LOWER(COALESCE(role, '')) IN ('admin', 'manager', 'superadmin', 'general manager', 'branch manager', 'owner')
       AND (
         LOWER(COALESCE(role, '')) IN ('admin', 'superadmin', 'owner')
@@ -341,7 +341,7 @@ BEGIN
       SELECT DISTINCT push_token
       FROM public.user_push_tokens
       WHERE LOWER(TRIM(user_name)) = LOWER(TRIM(v_mgr.name))
-        AND (NEW.restaurant_id IS NULL OR restaurant_id = NEW.restaurant_id)
+        AND (NEW.restaurant_id IS NULL OR restaurant_id::TEXT = NEW.restaurant_id::TEXT)
         AND (push_token LIKE 'ExponentPushToken[%' OR push_token LIKE 'ExpoPushToken[%')
     LOOP
       IF v_has_pg_net THEN
@@ -395,7 +395,7 @@ BEGIN
       body,
       push_status
     ) VALUES (
-      NEW.restaurant_id,
+      NEW.restaurant_id::TEXT,
       NEW.id,
       NEW.employee_id,
       v_emp_name,

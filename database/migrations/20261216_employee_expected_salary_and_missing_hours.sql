@@ -78,7 +78,7 @@ BEGIN
       AND assignment_type = 'shift'
       AND start_time IS NOT NULL
       AND end_time IS NOT NULL
-      AND (NEW.restaurant_id IS NULL OR restaurant_id = NEW.restaurant_id)
+      AND (NEW.restaurant_id IS NULL OR restaurant_id::TEXT = NEW.restaurant_id::TEXT)
     ORDER BY created_at DESC
     LIMIT 1;
 
