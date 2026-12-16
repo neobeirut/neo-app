@@ -198,6 +198,23 @@ export default function AttendanceAnalysisView({
     });
   }, [reconciledRecords, searchQuery, filterBranch, filterEmployee, filterFlag, empLookupMap]);
 
+  // Format decimal hours as hh:mm (e.g. 7.9167 -> "7:55")
+  const formatHoursHHMM = (hours: number): string => {
+    const totalMins = Math.round((Number(hours) || 0) * 60);
+    const sign = totalMins < 0 ? '-' : '';
+    const absMins = Math.abs(totalMins);
+    const h = Math.floor(absMins / 60);
+    const m = absMins % 60;
+    return `${sign}${h}:${String(m).padStart(2, '0')}`;
+  };
+
+  // Format hour difference in minutes (e.g. 0.9167 -> "+55m", -0.5 -> "-30m", 0 -> "0m")
+  const formatDiffMinutes = (hours: number, showPlus = true): string => {
+    const totalMins = Math.round((Number(hours) || 0) * 60);
+    if (totalMins === 0) return '0m';
+    return `${totalMins > 0 && showPlus ? '+' : ''}${totalMins}m`;
+  };
+
   // Summary Metrics
   const summaryKPIs = useMemo(() => {
     let scheduledTotal = 0;
@@ -522,30 +539,30 @@ export default function AttendanceAnalysisView({
         
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)' }}>
           <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Scheduled Hours</div>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--text-main)', marginTop: '4px' }}>{summaryKPIs.scheduledTotal} hrs</div>
+          <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--text-main)', marginTop: '4px' }}>{formatHoursHHMM(summaryKPIs.scheduledTotal)}</div>
         </div>
 
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)' }}>
           <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Actual Worked Hours</div>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--primary)', marginTop: '4px' }}>{summaryKPIs.actualTotal} hrs</div>
+          <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--primary)', marginTop: '4px' }}>{formatHoursHHMM(summaryKPIs.actualTotal)}</div>
         </div>
 
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)' }}>
-          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Hours Variance</div>
+          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Difference (Mins)</div>
           <div style={{ fontSize: '24px', fontWeight: 700, color: summaryKPIs.varianceTotal >= 0 ? '#059669' : '#dc2626', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
             {summaryKPIs.varianceTotal >= 0 ? <TrendingUp size={20} /> : <TrendingDown size={20} />}
-            <span>{summaryKPIs.varianceTotal > 0 ? `+${summaryKPIs.varianceTotal}` : summaryKPIs.varianceTotal} hrs</span>
+            <span>{formatDiffMinutes(summaryKPIs.varianceTotal)}</span>
           </div>
         </div>
 
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)' }}>
           <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Extra / Overtime Detected</div>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: '#d97706', marginTop: '4px' }}>{summaryKPIs.overtimeTotal} hrs</div>
+          <div style={{ fontSize: '24px', fontWeight: 700, color: '#d97706', marginTop: '4px' }}>{formatHoursHHMM(summaryKPIs.overtimeTotal)}</div>
         </div>
 
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid #d8b4fe', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)', background: '#faf5ff' }}>
           <div style={{ fontSize: '12px', fontWeight: 600, color: '#6d28d9' }}>Approved Extra Hours</div>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: '#7c3aed', marginTop: '4px' }}>{summaryKPIs.approvedExtraTotal} hrs</div>
+          <div style={{ fontSize: '24px', fontWeight: 700, color: '#7c3aed', marginTop: '4px' }}>{formatHoursHHMM(summaryKPIs.approvedExtraTotal)}</div>
           {summaryKPIs.pendingExtraCount > 0 && (
             <div style={{ fontSize: '11px', fontWeight: 600, color: '#b45309', marginTop: '2px' }}>
               {summaryKPIs.pendingExtraCount} record{summaryKPIs.pendingExtraCount > 1 ? 's' : ''} pending review
@@ -579,9 +596,9 @@ export default function AttendanceAnalysisView({
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)' }}>Date</th>
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)' }}>Scheduled Shift</th>
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)' }}>Actual Punch In/Out</th>
-                <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'center' }}>Sched. Hrs</th>
-                <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'center' }}>Actual Hrs</th>
-                <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'center' }}>Variance</th>
+                <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'center' }}>Sched. (hh:mm)</th>
+                <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'center' }}>Actual (hh:mm)</th>
+                <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'center' }}>Diff (Mins)</th>
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)' }}>Extra Hours (Before / After)</th>
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)' }}>Discrepancy Flags</th>
                 <th style={{ padding: '14px 16px', fontWeight: 600, color: 'var(--text-main)', textAlign: 'right' }}>Actions</th>
@@ -673,14 +690,14 @@ export default function AttendanceAnalysisView({
                       </td>
 
                       {/* Sched Hrs */}
-                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 600 }}>{rec.scheduled_hours}h</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(rec.scheduled_hours)}</td>
 
                       {/* Actual Hrs */}
-                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: 'var(--primary)' }}>{rec.actual_hours}h</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: 'var(--primary)', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(rec.actual_hours)}</td>
 
-                      {/* Variance */}
-                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: rec.variance_hours >= 0 ? '#059669' : '#dc2626' }}>
-                        {rec.variance_hours > 0 ? `+${rec.variance_hours}h` : `${rec.variance_hours}h`}
+                      {/* Variance (Minutes) */}
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: rec.variance_hours >= 0 ? '#059669' : '#dc2626', fontVariantNumeric: 'tabular-nums' }}>
+                        {formatDiffMinutes(rec.variance_hours)}
                       </td>
 
                       {/* Extra Hours (Before / After Shift) */}
@@ -689,20 +706,20 @@ export default function AttendanceAnalysisView({
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                             <div style={{ fontSize: '11px', color: '#475569', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                               {rec.extra_hours_before > 0 && (
-                                <span style={{ fontWeight: 600, color: '#0369a1' }}>Before: +{rec.extra_hours_before.toFixed(2)}h</span>
+                                <span style={{ fontWeight: 600, color: '#0369a1' }}>Before: {formatDiffMinutes(rec.extra_hours_before)}</span>
                               )}
                               {rec.extra_hours_after > 0 && (
-                                <span style={{ fontWeight: 600, color: '#7c3aed' }}>After: +{rec.extra_hours_after.toFixed(2)}h</span>
+                                <span style={{ fontWeight: 600, color: '#7c3aed' }}>After: {formatDiffMinutes(rec.extra_hours_after)}</span>
                               )}
                             </div>
                             <div>
                               {rec.extra_hours_status === 'approved' ? (
                                 <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', backgroundColor: '#dcfce7', color: '#15803d' }}>
-                                  ✓ Approved: {rec.approved_extra_hours.toFixed(2)}h
+                                  ✓ Approved: {formatDiffMinutes(rec.approved_extra_hours, false)}
                                 </span>
                               ) : rec.extra_hours_status === 'partial' ? (
                                 <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', backgroundColor: '#fef3c7', color: '#92400e' }}>
-                                  Partial: {rec.approved_extra_hours.toFixed(2)}h
+                                  Partial: {formatDiffMinutes(rec.approved_extra_hours, false)}
                                 </span>
                               ) : rec.extra_hours_status === 'rejected' ? (
                                 <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', backgroundColor: '#fee2e2', color: '#b91c1c' }}>
@@ -710,7 +727,7 @@ export default function AttendanceAnalysisView({
                                 </span>
                               ) : (
                                 <span style={{ fontSize: '10px', fontWeight: 700, padding: '2px 7px', borderRadius: '999px', backgroundColor: '#f3e8ff', color: '#6d28d9' }}>
-                                  ⏳ Pending ({rec.extra_hours_total.toFixed(2)}h)
+                                  ⏳ Pending ({formatDiffMinutes(rec.extra_hours_total, false)})
                                 </span>
                               )}
                             </div>
