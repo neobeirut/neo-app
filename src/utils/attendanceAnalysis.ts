@@ -146,21 +146,29 @@ export function calculateExtraHoursBreakdown({
   }
 
   const rawBeforeMins = Math.round((schedStartDate.getTime() - inDate.getTime()) / 60000);
-  const extraMinsBefore = rawBeforeMins >= gracePeriodMins ? rawBeforeMins : 0;
-  const extraHoursBefore = extraMinsBefore > 0 ? Math.round((extraMinsBefore / 60) * 100) / 100 : 0;
+  const lateArrivalMins = rawBeforeMins < 0 ? -rawBeforeMins : 0;
 
-  let extraMinsAfter = 0;
-  let extraHoursAfter = 0;
+  let rawAfterMins = 0;
+  let earlyDepartureMins = 0;
   if (punchOutIso) {
     const outDate = new Date(punchOutIso);
     if (!isNaN(outDate.getTime())) {
-      const rawAfterMins = Math.round((outDate.getTime() - schedEndDate.getTime()) / 60000);
-      if (rawAfterMins >= gracePeriodMins) {
-        extraMinsAfter = rawAfterMins;
-        extraHoursAfter = Math.round((extraMinsAfter / 60) * 100) / 100;
+      rawAfterMins = Math.round((outDate.getTime() - schedEndDate.getTime()) / 60000);
+      if (rawAfterMins < 0) {
+        earlyDepartureMins = -rawAfterMins;
       }
     }
   }
+
+  // Net early arrival against early departure, and late stay against late arrival
+  // so an employee who arrives 33m late and leaves 34m late only nets 1m (below 15m grace -> 0h).
+  const netBeforeMins = Math.max(0, rawBeforeMins - earlyDepartureMins);
+  const extraMinsBefore = netBeforeMins >= gracePeriodMins ? netBeforeMins : 0;
+  const extraHoursBefore = extraMinsBefore > 0 ? Math.round((extraMinsBefore / 60) * 100) / 100 : 0;
+
+  const netAfterMins = Math.max(0, rawAfterMins - lateArrivalMins);
+  const extraMinsAfter = netAfterMins >= gracePeriodMins ? netAfterMins : 0;
+  const extraHoursAfter = extraMinsAfter > 0 ? Math.round((extraMinsAfter / 60) * 100) / 100 : 0;
 
   return {
     extra_hours_before: extraHoursBefore,
@@ -346,18 +354,24 @@ export function reconcileSchedulesAndPunches({
           is_unscheduled: false
         };
 
+    const rawBeforeStatus = punch?.extra_hours_before_status as ExtraHoursSegmentStatus | undefined;
+    const rawAfterStatus = punch?.extra_hours_after_status as ExtraHoursSegmentStatus | undefined;
+
+    // For unreviewed (pending/none) rows, always trust the freshly netted breakdown
+    // so late arrival offsets after-shift time and early departure offsets before-shift time.
+    const isBeforeReviewed = rawBeforeStatus === 'approved' || rawBeforeStatus === 'rejected';
+    const isAfterReviewed = rawAfterStatus === 'approved' || rawAfterStatus === 'rejected';
+
     const extraHoursBefore =
-      punch && punch.extra_hours_before !== undefined && punch.extra_hours_before !== null && Number(punch.extra_hours_before) > 0
+      isBeforeReviewed && punch && punch.extra_hours_before !== undefined && punch.extra_hours_before !== null
         ? Number(punch.extra_hours_before)
         : breakdown.extra_hours_before;
     const extraHoursAfter =
-      punch && punch.extra_hours_after !== undefined && punch.extra_hours_after !== null && Number(punch.extra_hours_after) > 0
+      isAfterReviewed && punch && punch.extra_hours_after !== undefined && punch.extra_hours_after !== null
         ? Number(punch.extra_hours_after)
         : breakdown.extra_hours_after;
     const extraHoursTotal = Math.round((extraHoursBefore + extraHoursAfter) * 100) / 100;
 
-    const rawBeforeStatus = punch?.extra_hours_before_status as ExtraHoursSegmentStatus | undefined;
-    const rawAfterStatus = punch?.extra_hours_after_status as ExtraHoursSegmentStatus | undefined;
     const extraHoursBeforeStatus: ExtraHoursSegmentStatus =
       extraHoursBefore <= 0 ? 'none' : rawBeforeStatus && rawBeforeStatus !== 'none' ? rawBeforeStatus : 'pending';
     const extraHoursAfterStatus: ExtraHoursSegmentStatus =
