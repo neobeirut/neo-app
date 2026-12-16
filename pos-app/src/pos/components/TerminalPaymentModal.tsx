@@ -1,5 +1,5 @@
 import { splitCashChange } from '../payments/cashChange';
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "../../api/supabase";
 import { CustomerSearchModal, extractCorePhone, getPhoneSearchVariants, CustomerData } from "./CustomerSearchModal";
 import { ScheduleDateTimePicker } from "./ScheduleDateTimePicker";
@@ -82,6 +82,8 @@ export interface TerminalPaymentModalProps {
     scheduledDate?: string;
     scheduledTime?: string;
     scheduledNote?: string;
+    customerName?: string;
+    customerPhone?: string;
   }) => Promise<void>;
   isShiftOpen?: boolean;
   onOpenShift?: () => void;
@@ -178,6 +180,11 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
   const [schedDate, setSchedDate] = useState<string>(() => scheduledOrderDate || getTodayLocalIsoDate());
   const [schedTime, setSchedTime] = useState<string>(() => scheduledOrderTime || "");
   const [schedNote, setSchedNote] = useState<string>(() => scheduledOrderNote || "");
+  const [schedClientName, setSchedClientName] = useState<string>("");
+  const [schedClientPhone, setSchedClientPhone] = useState<string>("");
+  const [schedClientResults, setSchedClientResults] = useState<CustomerData[]>([]);
+  const [isSearchingSchedClients, setIsSearchingSchedClients] = useState<boolean>(false);
+  const schedClientInputRef = useRef<HTMLInputElement | null>(null);
 
   const rate = exchangeRate && exchangeRate > 0 ? exchangeRate : 90000;
   const payableTotalUsd = useMemo(
@@ -223,6 +230,9 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
         : (cleanName || (tableCode ? `Table ${tableCode}` : ""))
     );
     setCreditClientPhone(customerPhone || "");
+    setSchedClientName(cleanName);
+    setSchedClientPhone(customerPhone || "");
+    setSchedClientResults([]);
     setClientSearchQuery("");
     setClientSearchResults([]);
   }, [isOpen, customerName, customerPhone, tableCode, isStaffMealOrder, staffMealEmployeeName]);
@@ -355,12 +365,75 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
     return ![".", "-", "pickup customer", "direct order", "walk-in", "walk in", "guest"].includes(clean.toLowerCase());
   };
   const hasScheduleTarget = !isStaffMealOrder && (Boolean(schedTime.trim()) || Boolean(schedDate && schedDate > getTodayLocalIsoDate()));
-  const effectiveScheduledClientName = selectedMethod === "on_account" ? creditClientName : customerName;
+  const effectiveScheduledClientName = selectedMethod === "on_account"
+    ? (creditClientName.trim() || schedClientName.trim() || customerName)
+    : (schedClientName.trim() || customerName);
+  const effectiveScheduledClientPhone = selectedMethod === "on_account"
+    ? (creditClientPhone.trim() || schedClientPhone.trim() || customerPhone)
+    : (schedClientPhone.trim() || customerPhone);
   const isScheduledOrderMissingClient = hasScheduleTarget && !isTable && !isStaffMealOrder && !hasValidScheduledClientName(effectiveScheduledClientName);
+
+  const handleSchedClientInput = async (rawValue: string) => {
+    setSchedClientName(rawValue);
+    const clean = rawValue.trim();
+    if (!clean) {
+      setSchedClientResults([]);
+      setIsSearchingSchedClients(false);
+      return;
+    }
+    setIsSearchingSchedClients(true);
+    try {
+      const rawDigits = clean.replace(/\D/g, "");
+      const variants = rawDigits.length >= 2 ? getPhoneSearchVariants(clean) : [];
+      let q = supabase
+        .from("whatsapp_contacts")
+        .select("id, name, phone_e164, category")
+        .order("name", { ascending: true })
+        .limit(12);
+
+      const conditions: string[] = [`name.ilike.%${clean}%`];
+      if (variants.length > 0) {
+        variants.forEach((v) => conditions.push(`phone_e164.ilike.%${v}%`));
+      }
+      q = q.or(conditions.join(","));
+
+      const { data, error } = await q;
+      if (!error && data) {
+        const mapped: CustomerData[] = data.map((d: any) => ({
+          id: d.id,
+          customer_name: d.name || "Unnamed Client",
+          customer_phone: d.phone_e164 || "",
+          category: d.category || undefined
+        }));
+        setSchedClientResults(mapped);
+      }
+    } catch (err) {
+      console.warn("Schedule client search error in PaymentModal:", err);
+    } finally {
+      setIsSearchingSchedClients(false);
+    }
+  };
+
+  const handleSelectSchedClient = (contact: CustomerData) => {
+    const clean = sanitizeClientName(contact.customer_name);
+    setSchedClientName(clean);
+    setSchedClientPhone(contact.customer_phone || "");
+    setCreditClientName(clean);
+    setCreditClientPhone(contact.customer_phone || "");
+    setSchedClientResults([]);
+    onSelectCustomerFromModal?.(contact);
+  };
+
+  const focusScheduleClientInput = () => {
+    setTimeout(() => {
+      schedClientInputRef.current?.focus();
+      schedClientInputRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 60);
+  };
 
   const promptClientIfMissingForSchedule = () => {
     if (!isTable && !isStaffMealOrder && !hasValidScheduledClientName(effectiveScheduledClientName)) {
-      onOpenCustomerModal?.();
+      focusScheduleClientInput();
     }
   };
 
@@ -480,7 +553,7 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
 
   const handleConfirm = () => {
     if (isScheduledOrderMissingClient && !isSubmitting && isShiftOpen !== false) {
-      onOpenCustomerModal?.();
+      focusScheduleClientInput();
       return;
     }
     if (!canConfirm) return;
@@ -524,8 +597,12 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
       tenderedCurrency: tenderedCurr,
       changeAmount: changeAmt,
       changeCurrency: changeCurr,
-      customerName: selectedMethod === "on_account" ? creditClientName.trim() : (customerName || ""),
-      customerPhone: selectedMethod === "on_account" ? creditClientPhone.trim() : (customerPhone || ""),
+      customerName: selectedMethod === "on_account"
+        ? (creditClientName.trim() || schedClientName.trim())
+        : (schedClientName.trim() || customerName || ""),
+      customerPhone: selectedMethod === "on_account"
+        ? (creditClientPhone.trim() || schedClientPhone.trim())
+        : (schedClientPhone.trim() || customerPhone || ""),
       isAdvancePayment: isStaffMealOrder ? false : isAdvancePayment,
       scheduledOrderDate: hasScheduleTarget ? schedDate : undefined,
       scheduledOrderTime: hasScheduleTarget && schedTime ? schedTime : undefined,
@@ -1337,33 +1414,109 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 )}
               </div>
 
-              {/* Required Client Notice when scheduling — placed at top so it is always visible */}
+              {/* Inline Client Selector when scheduling — search, type, or open directory */}
               {hasScheduleTarget && (
-                <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                <div className={`p-2.5 rounded-xl border space-y-2 text-xs ${
                   isScheduledOrderMissingClient
                     ? 'bg-amber-50 border-amber-400 text-amber-950 ring-2 ring-amber-400/25'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-emerald-50/80 border-emerald-300 text-emerald-950'
                 }`}>
-                  <div className="min-w-0">
-                    <div className="font-black text-[11px]">
-                      {isScheduledOrderMissingClient
-                        ? '⚠️ Client Required for Scheduled Order'
-                        : `✓ Client: ${effectiveScheduledClientName.trim()}`}
-                    </div>
-                    {isScheduledOrderMissingClient && (
-                      <div className="text-[10px] text-amber-800 font-medium">
-                        Choose a client before closing or placing this scheduled order.
-                      </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="schedule-client-name-input"
+                      className="font-black text-[11px] flex items-center gap-1.5"
+                    >
+                      <span>👤</span>
+                      <span>Client Name</span>
+                      <span className={isScheduledOrderMissingClient ? 'text-rose-600' : 'text-emerald-700'}>
+                        {isScheduledOrderMissingClient ? '* Required' : '✓ Selected'}
+                      </span>
+                    </label>
+                    {effectiveScheduledClientPhone && !isScheduledOrderMissingClient && (
+                      <span className="text-[10px] font-mono font-bold text-emerald-800 truncate">
+                        📞 {effectiveScheduledClientPhone}
+                      </span>
                     )}
                   </div>
-                  {onOpenCustomerModal && (
+
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        id="schedule-client-name-input"
+                        ref={schedClientInputRef}
+                        type="text"
+                        value={schedClientName}
+                        onChange={(e) => handleSchedClientInput(e.target.value)}
+                        placeholder="Type client name or search phone..."
+                        className="w-full bg-white border border-slate-300 focus:border-[#1e5c4f] rounded-lg px-2.5 py-1.5 pr-7 text-xs font-bold text-slate-900 placeholder-slate-400 outline-none shadow-2xs"
+                      />
+                      {isSearchingSchedClients ? (
+                        <span className="absolute right-2 top-1.5 text-xs text-amber-500 animate-spin">⏳</span>
+                      ) : schedClientName ? (
+                        <button
+                          type="button"
+                          aria-label="Clear client name"
+                          onClick={() => {
+                            setSchedClientName("");
+                            setSchedClientPhone("");
+                            setSchedClientResults([]);
+                            schedClientInputRef.current?.focus();
+                          }}
+                          className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700 text-xs font-black cursor-pointer"
+                        >
+                          ✕
+                        </button>
+                      ) : null}
+                    </div>
                     <button
                       type="button"
-                      onClick={onOpenCustomerModal}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-[#1e5c4f] hover:bg-[#16473D] text-white font-black text-[11px] cursor-pointer transition shadow-xs active:scale-95"
+                      onClick={() => {
+                        if (onOpenCustomerModal) {
+                          onOpenCustomerModal();
+                        } else {
+                          setIsDirectoryModalOpen(true);
+                        }
+                      }}
+                      className="shrink-0 px-2.5 py-1.5 rounded-lg bg-[#1e5c4f] hover:bg-[#16473D] text-white font-black text-[11px] cursor-pointer transition shadow-xs active:scale-95 flex items-center gap-1"
                     >
-                      {isScheduledOrderMissingClient ? 'Select Client' : 'Change'}
+                      <span>👥</span>
+                      <span>Directory</span>
                     </button>
+                  </div>
+
+                  {schedClientResults.length > 0 && (
+                    <div className="max-h-36 overflow-y-auto bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 shadow-md">
+                      {schedClientResults.map((contact) => (
+                        <button
+                          key={contact.id || contact.customer_phone || contact.customer_name}
+                          type="button"
+                          onClick={() => handleSelectSchedClient(contact)}
+                          className="w-full px-2.5 py-1.5 text-left hover:bg-emerald-50 flex items-center justify-between gap-2 transition cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 truncate">
+                              {contact.customer_name}
+                            </div>
+                            {contact.customer_phone && (
+                              <div className="text-[10px] text-slate-500 font-mono">
+                                📞 {contact.customer_phone}
+                              </div>
+                            )}
+                          </div>
+                          {contact.category && (
+                            <span className="text-[9px] uppercase font-bold bg-emerald-50 text-[#1e5c4f] border border-emerald-200 px-1.5 py-0.5 rounded shrink-0">
+                              {contact.category}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {isScheduledOrderMissingClient && (
+                    <div className="text-[10px] text-amber-800 font-medium">
+                      Select or enter a client name before closing or placing this scheduled order.
+                    </div>
                   )}
                 </div>
               )}
@@ -1437,16 +1590,18 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
                 <div className="pt-1 flex items-center justify-end">
                   <button
                     type="button"
-                    disabled={isSubmitting || (isScheduledOrderMissingClient && !onOpenCustomerModal)}
+                    disabled={isSubmitting}
                     onClick={async () => {
                       if (isScheduledOrderMissingClient) {
-                        onOpenCustomerModal?.();
+                        focusScheduleClientInput();
                         return;
                       }
                       await onHoldOrder({
                         scheduledDate: schedDate,
                         scheduledTime: schedTime,
-                        scheduledNote: schedNote
+                        scheduledNote: schedNote,
+                        customerName: effectiveScheduledClientName.trim() || undefined,
+                        customerPhone: effectiveScheduledClientPhone.trim() || undefined,
                       });
                       onClose();
                     }}
@@ -1548,9 +1703,9 @@ export const TerminalPaymentModal: React.FC<TerminalPaymentModalProps> = ({
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={isSubmitting || isShiftOpen === false || (!canConfirm && !(isScheduledOrderMissingClient && Boolean(onOpenCustomerModal)))}
+            disabled={isSubmitting || isShiftOpen === false || (!canConfirm && !isScheduledOrderMissingClient)}
             className={`flex-1 py-2.5 px-4 rounded-xl text-sm font-black flex items-center justify-center gap-2 transition-all shadow-xl ${
-              isSubmitting || isShiftOpen === false || (!canConfirm && !(isScheduledOrderMissingClient && Boolean(onOpenCustomerModal)))
+              isSubmitting || isShiftOpen === false || (!canConfirm && !isScheduledOrderMissingClient)
                 ? "bg-slate-800 text-slate-500 border border-slate-700 opacity-50 cursor-not-allowed"
                 : isScheduledOrderMissingClient
                 ? "bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-white border border-amber-400 active:scale-98 shadow-amber-950/40 cursor-pointer"

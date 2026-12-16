@@ -5044,7 +5044,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     return ![".", "-", "pickup customer", "direct order", "walk-in", "walk in", "guest"].includes(clean.toLowerCase());
   };
 
-  const handleHoldOrder = async (scheduleOverrides?: { scheduledDate?: string; scheduledTime?: string; scheduledNote?: string }) => {
+  const handleHoldOrder = async (scheduleOverrides?: { scheduledDate?: string; scheduledTime?: string; scheduledNote?: string; customerName?: string; customerPhone?: string }) => {
     if (isSubmitting) return;
     if (isReadOnlyOtherWaiterTable) {
       alert(`🔒 Read-only: Table ${activeTableContext?.tableCode} belongs to ${activeTableContext?.waiterName}. You cannot modify or send orders for another waiter's table.`);
@@ -5077,8 +5077,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     if (!validateOrder()) return;
     const incomingScheduledDate = scheduleOverrides?.scheduledDate !== undefined ? scheduleOverrides.scheduledDate : scheduledOrderDate;
     const incomingScheduledTime = scheduleOverrides?.scheduledTime !== undefined ? scheduleOverrides.scheduledTime : scheduledOrderTime;
+    const incomingCustomerName = (scheduleOverrides?.customerName !== undefined ? scheduleOverrides.customerName : customerName) || "";
+    const incomingCustomerPhone = (scheduleOverrides?.customerPhone !== undefined ? scheduleOverrides.customerPhone : customerPhone) || "";
     const incomingIsScheduled = !activeTableContext && isScheduleSpecified(incomingScheduledDate, incomingScheduledTime);
-    if (incomingIsScheduled && !activeTableContext && !hasValidScheduledClientName(customerName)) {
+    if (incomingIsScheduled && !activeTableContext && !hasValidScheduledClientName(incomingCustomerName)) {
       setValidationError("⚠️ Please select a client name before placing a scheduled order.");
       setCustomerSearchTab("name");
       setIsCustomerSearchOpen(true);
@@ -5097,6 +5099,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         if (scheduleOverrides.scheduledDate) setScheduledOrderDate(scheduleOverrides.scheduledDate);
         if (scheduleOverrides.scheduledTime !== undefined) setScheduledOrderTime(scheduleOverrides.scheduledTime);
         if (scheduleOverrides.scheduledNote !== undefined) setScheduledOrderNote(scheduleOverrides.scheduledNote);
+        if (scheduleOverrides.customerName && scheduleOverrides.customerName.trim()) setCustomerName(scheduleOverrides.customerName.trim());
+        if (scheduleOverrides.customerPhone && scheduleOverrides.customerPhone.trim()) setCustomerPhone(scheduleOverrides.customerPhone.trim());
       }
       const effScheduledTime = scheduleOverrides?.scheduledTime !== undefined ? scheduleOverrides.scheduledTime : scheduledOrderTime;
       const effScheduledDate = scheduleOverrides?.scheduledDate !== undefined ? scheduleOverrides.scheduledDate : scheduledOrderDate;
@@ -5116,7 +5120,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         : isPickup
         ? "Pickup Customer"
         : "Direct Order";
-      const resolvedCustomerName = customerName.trim() || defaultCustomer;
+      const resolvedCustomerName = incomingCustomerName.trim() || defaultCustomer;
+      const resolvedCustomerPhone = incomingCustomerPhone.trim();
       const heldOrderId = activeTableContext?.orderId || editingOrderId;
       const capturedContext = activeTableContext;
 
@@ -5135,8 +5140,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         paymentMethod: selectedPaymentMethod || "Cash USD",
         payment_status: "pending",
         customerName: resolvedCustomerName,
-        customerPhone,
-        customer_id: (!isDineIn && customerPhone && customerPhone.trim() && selectedCustomerId) ? selectedCustomerId : undefined,
+        customerPhone: resolvedCustomerPhone,
+        customer_id: (!isDineIn && resolvedCustomerPhone && selectedCustomerId) ? selectedCustomerId : undefined,
         billing_type: billingType === 'company' && customerCompanyName.trim() ? 'company' : 'personal',
         company_name: billingType === 'company' && customerCompanyName.trim() ? customerCompanyName.trim() : undefined,
         company_mof: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyMof.trim() || undefined) : undefined,
