@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../../api/client';
 import {
-  Clock, Building, User, Search, Download, CheckCircle2,
+  Clock, Building, User, Briefcase, Search, Download, CheckCircle2,
   RefreshCw, Loader2, Sliders, TrendingUp, TrendingDown
 } from 'lucide-react';
 import { reconcileSchedulesAndPunches } from '../../utils/attendanceAnalysis';
@@ -42,6 +42,7 @@ export default function AttendanceAnalysisView({
 
   // Filters
   const [filterBranch, setFilterBranch] = useState('All');
+  const [filterPosition, setFilterPosition] = useState('All');
   const [filterEmployee, setFilterEmployee] = useState('All');
   const [filterFlag, setFilterFlag] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -170,6 +171,20 @@ export default function AttendanceAnalysisView({
     });
   }, [schedules, attendanceLogs, employees, lateGracePeriodMins]);
 
+  // Distinct positions across employees & reconciled records
+  const positionOptions = useMemo(() => {
+    const set = new Set<string>();
+    employees.forEach((e: any) => {
+      const p = String(e.position || e.job_title || '').trim();
+      if (p) set.add(p);
+    });
+    reconciledRecords.forEach((rec) => {
+      const p = String(rec.position || '').trim();
+      if (p && p.toLowerCase() !== 'unassigned') set.add(p);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [employees, reconciledRecords]);
+
   // Filtered dataset
   const filteredRecords = useMemo(() => {
     return reconciledRecords.map(rec => ({
@@ -177,11 +192,12 @@ export default function AttendanceAnalysisView({
       employee_name: resolveEmployeeName(rec.employee_id, rec.employee_name, rec.raw_schedule?.employees || rec.raw_punch?.employees)
     })).filter((rec) => {
       const name = rec.employee_name.toLowerCase();
-      const pos = rec.position.toLowerCase();
+      const pos = (rec.position || '').toLowerCase();
       const query = searchQuery.toLowerCase();
 
       const matchesSearch = !query || name.includes(query) || pos.includes(query) || rec.employee_id.toLowerCase().includes(query);
       const matchesBranch = filterBranch === 'All' || rec.branch === filterBranch;
+      const matchesPosition = filterPosition === 'All' || pos === filterPosition.toLowerCase();
       const matchesEmp = filterEmployee === 'All' || rec.employee_id === filterEmployee;
 
       let matchesFlag = true;
@@ -191,12 +207,12 @@ export default function AttendanceAnalysisView({
       else if (filterFlag === 'LATE') matchesFlag = rec.flags.includes('LATE_ARRIVAL');
       else if (filterFlag === 'MISSING') matchesFlag = rec.flags.includes('MISSING_PUNCH');
       else if (filterFlag === 'OVERTIME') matchesFlag = rec.overtime_hours > 0 || rec.extra_hours_total > 0;
-      else if (filterFlag === 'EXTRA_PENDING') matchesFlag = rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial';
+      else if (filterFlag === 'EXTRA_PENDING') matchesFlag = rec.extra_hours_before_status === 'pending' || rec.extra_hours_after_status === 'pending' || rec.extra_hours_status === 'pending';
       else if (filterFlag === 'EXTRA_APPROVED') matchesFlag = rec.approved_extra_hours > 0;
 
-      return matchesSearch && matchesBranch && matchesEmp && matchesFlag;
+      return matchesSearch && matchesBranch && matchesPosition && matchesEmp && matchesFlag;
     });
-  }, [reconciledRecords, searchQuery, filterBranch, filterEmployee, filterFlag, empLookupMap]);
+  }, [reconciledRecords, searchQuery, filterBranch, filterPosition, filterEmployee, filterFlag, empLookupMap]);
 
   // Format decimal hours as hh:mm (e.g. 7.9167 -> "7:55")
   const formatHoursHHMM = (hours: number): string => {
@@ -476,6 +492,21 @@ export default function AttendanceAnalysisView({
                   const bName = typeof b === 'string' ? b : b.name;
                   return <option key={idx} value={bName}>{bName}</option>;
                 })}
+              </select>
+            </div>
+
+            {/* Position Filter */}
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: '8px', padding: '0 10px' }}>
+              <Briefcase size={14} style={{ color: 'var(--primary)' }} />
+              <select
+                value={filterPosition}
+                onChange={(e) => setFilterPosition(e.target.value)}
+                style={{ ...inputStyle, border: 'none', padding: '7px 0', cursor: 'pointer', fontWeight: 600 }}
+              >
+                <option value="All">All Positions</option>
+                {positionOptions.map((pos) => (
+                  <option key={pos} value={pos}>{pos}</option>
+                ))}
               </select>
             </div>
 
