@@ -53,6 +53,15 @@ export default function AttendanceAdjustmentModal({
   const [approvedMissingHours, setApprovedMissingHours] = useState<string>('0');
   const [absenceStatus, setAbsenceStatus] = useState<'none' | 'pending' | 'approved' | 'excused'>('none');
 
+  const formatMinsToHHMM = (mins: number): string => {
+    const abs = Math.max(0, Math.round(Number(mins) || 0));
+    const h = Math.floor(abs / 60);
+    const m = abs % 60;
+    return `${h}:${String(m).padStart(2, '0')}`;
+  };
+  const hoursToMins = (hrs: number): number => Math.max(0, Math.round((Number(hrs) || 0) * 60));
+  const minsToHours = (mins: number): number => Math.round((Math.max(0, Number(mins) || 0) / 60) * 100) / 100;
+
   useEffect(() => {
     if (isOpen && record) {
       // Load actual punches without inventing unrecorded punch out
@@ -65,16 +74,20 @@ export default function AttendanceAdjustmentModal({
       setAfterStatus(record.extra_hours_after_status || (record.extra_hours_after > 0 ? 'pending' : 'none'));
       setApprovedBefore(
         String(
-          record.extra_hours_before_status === 'approved'
-            ? record.approved_extra_hours_before
-            : record.extra_hours_before || 0
+          hoursToMins(
+            record.extra_hours_before_status === 'approved'
+              ? record.approved_extra_hours_before
+              : record.extra_hours_before || 0
+          )
         )
       );
       setApprovedAfter(
         String(
-          record.extra_hours_after_status === 'approved'
-            ? record.approved_extra_hours_after
-            : record.extra_hours_after || 0
+          hoursToMins(
+            record.extra_hours_after_status === 'approved'
+              ? record.approved_extra_hours_after
+              : record.extra_hours_after || 0
+          )
         )
       );
       setExtraReviewNotes(record.extra_hours_review_notes || '');
@@ -92,9 +105,11 @@ export default function AttendanceAdjustmentModal({
       );
       setApprovedMissingHours(
         String(
-          record.raw_punch?.missing_hours_status === 'approved'
-            ? record.raw_punch.approved_missing_hours
-            : detectedShort
+          hoursToMins(
+            record.raw_punch?.missing_hours_status === 'approved'
+              ? record.raw_punch.approved_missing_hours
+              : detectedShort
+          )
         )
       );
       setAbsenceStatus(
@@ -145,26 +160,33 @@ export default function AttendanceAdjustmentModal({
         : afterStatus
       : 'none';
 
-  const computedApprovedBefore =
-    effectiveBeforeStatus === 'approved' ? Math.max(0, parseFloat(approvedBefore) || 0) : 0;
-  const computedApprovedAfter =
-    effectiveAfterStatus === 'approved' ? Math.max(0, parseFloat(approvedAfter) || 0) : 0;
-  const computedApprovedTotal = Math.round((computedApprovedBefore + computedApprovedAfter) * 100) / 100;
+  const computedApprovedBeforeMins =
+    effectiveBeforeStatus === 'approved' ? Math.max(0, Math.round(parseFloat(approvedBefore) || 0)) : 0;
+  const computedApprovedAfterMins =
+    effectiveAfterStatus === 'approved' ? Math.max(0, Math.round(parseFloat(approvedAfter) || 0)) : 0;
+  const computedApprovedTotalMins = computedApprovedBeforeMins + computedApprovedAfterMins;
+  const liveTotalExtraMins = (liveExtraBreakdown.extra_mins_before || 0) + (liveExtraBreakdown.extra_mins_after || 0);
+
+  const computedApprovedBefore = minsToHours(computedApprovedBeforeMins);
+  const computedApprovedAfter = minsToHours(computedApprovedAfterMins);
+  const computedApprovedTotal = minsToHours(computedApprovedTotalMins);
 
   // Live missing / short hours calculation (actual < scheduled by >= 15 mins)
-  const liveMissingHours = (() => {
+  const liveMissingMins = (() => {
     if (!punchIn || !punchOut || !record.scheduled_hours) return 0;
     const inMs = new Date(punchIn).getTime();
     const outMs = new Date(punchOut).getTime();
     if (isNaN(inMs) || isNaN(outMs) || outMs <= inMs) return 0;
-    const workedHrs = Math.round(((outMs - inMs) / 3600000) * 100) / 100;
-    const diff = Math.round((record.scheduled_hours - workedHrs) * 100) / 100;
-    return diff >= 0.25 ? diff : 0;
+    const workedMins = Math.round((outMs - inMs) / 60000);
+    const scheduledMins = Math.round(record.scheduled_hours * 60);
+    const diffMins = scheduledMins - workedMins;
+    return diffMins >= 15 ? diffMins : 0;
   })();
+  const liveMissingHours = minsToHours(liveMissingMins);
   const effectiveMissingStatus: 'none' | 'pending' | 'approved' | 'excused' =
-    liveMissingHours > 0 ? (missingStatus === 'none' ? 'pending' : missingStatus) : 'none';
+    liveMissingMins > 0 ? (missingStatus === 'none' ? 'pending' : missingStatus) : 'none';
   const computedApprovedMissing =
-    effectiveMissingStatus === 'approved' ? Math.max(0, parseFloat(approvedMissingHours) || 0) : 0;
+    effectiveMissingStatus === 'approved' ? minsToHours(parseFloat(approvedMissingHours) || 0) : 0;
 
   const handleSetToScheduled = () => {
     if (record.scheduled_start) {
@@ -527,7 +549,7 @@ export default function AttendanceAdjustmentModal({
                   </span>
                 </div>
                 <span style={{ fontSize: '12px', fontWeight: 700, padding: '3px 10px', borderRadius: '999px', backgroundColor: '#ede9fe', color: '#6d28d9' }}>
-                  Employee Approved: {computedApprovedTotal.toFixed(2)} hrs / {liveExtraBreakdown.extra_hours_total.toFixed(2)} hrs
+                  Employee Approved: {formatMinsToHHMM(computedApprovedTotalMins)} / {formatMinsToHHMM(liveTotalExtraMins)} ({computedApprovedTotalMins}m / {liveTotalExtraMins}m)
                 </span>
               </div>
 
@@ -539,31 +561,33 @@ export default function AttendanceAdjustmentModal({
                       Before Shift Extra Hours
                     </div>
                     <div style={{ fontSize: '11px', color: '#64748b' }}>
-                      {liveExtraBreakdown.extra_hours_before > 0
-                        ? `Detected: +${liveExtraBreakdown.extra_hours_before.toFixed(2)} hrs (${liveExtraBreakdown.extra_mins_before} min before ${record.scheduled_start})`
+                      {liveExtraBreakdown.extra_mins_before > 0
+                        ? `Detected: +${formatMinsToHHMM(liveExtraBreakdown.extra_mins_before)} (${liveExtraBreakdown.extra_mins_before} min before ${record.scheduled_start})`
                         : 'None (within 15-min grace period)'}
                     </div>
                   </div>
-                  {liveExtraBreakdown.extra_hours_before > 0 && (
+                  {liveExtraBreakdown.extra_mins_before > 0 && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <input
                         type="number"
-                        step="any"
+                        step="1"
                         min="0"
-                        max="24"
+                        max="1440"
                         value={approvedBefore}
                         onChange={(e) => {
                           setApprovedBefore(e.target.value);
                           setBeforeStatus('approved');
                         }}
-                        style={{ width: '74px', padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
-                        title="Approved extra hours before shift"
+                        style={{ width: '68px', padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
+                        title="Approved extra minutes before shift"
                       />
-                      <span style={{ fontSize: '11px', color: '#64748b' }}>hrs</span>
+                      <span style={{ fontSize: '11px', color: '#64748b', whiteSpace: 'nowrap' }}>
+                        min ({formatMinsToHHMM(parseFloat(approvedBefore) || 0)})
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
-                          if (!parseFloat(approvedBefore)) setApprovedBefore(String(liveExtraBreakdown.extra_hours_before));
+                          if (!parseFloat(approvedBefore)) setApprovedBefore(String(liveExtraBreakdown.extra_mins_before));
                           setBeforeStatus('approved');
                         }}
                         style={{
@@ -617,33 +641,35 @@ export default function AttendanceAdjustmentModal({
                       {liveExtraBreakdown.is_unscheduled ? 'Unscheduled Shift Extra Hours' : 'After Shift Extra Hours'}
                     </div>
                     <div style={{ fontSize: '11px', color: '#64748b' }}>
-                      {liveExtraBreakdown.extra_hours_after > 0
+                      {liveExtraBreakdown.extra_mins_after > 0
                         ? liveExtraBreakdown.is_unscheduled
-                          ? `Detected: +${liveExtraBreakdown.extra_hours_after.toFixed(2)} hrs (${liveExtraBreakdown.extra_mins_after} min unscheduled)`
-                          : `Detected: +${liveExtraBreakdown.extra_hours_after.toFixed(2)} hrs (${liveExtraBreakdown.extra_mins_after} min after ${record.scheduled_end})`
+                          ? `Detected: +${formatMinsToHHMM(liveExtraBreakdown.extra_mins_after)} (${liveExtraBreakdown.extra_mins_after} min unscheduled)`
+                          : `Detected: +${formatMinsToHHMM(liveExtraBreakdown.extra_mins_after)} (${liveExtraBreakdown.extra_mins_after} min after ${record.scheduled_end})`
                         : 'None (within 15-min grace period)'}
                     </div>
                   </div>
-                  {liveExtraBreakdown.extra_hours_after > 0 && (
+                  {liveExtraBreakdown.extra_mins_after > 0 && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <input
                         type="number"
-                        step="any"
+                        step="1"
                         min="0"
-                        max="24"
+                        max="1440"
                         value={approvedAfter}
                         onChange={(e) => {
                           setApprovedAfter(e.target.value);
                           setAfterStatus('approved');
                         }}
-                        style={{ width: '74px', padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
-                        title="Approved extra hours after shift"
+                        style={{ width: '68px', padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
+                        title="Approved extra minutes after shift"
                       />
-                      <span style={{ fontSize: '11px', color: '#64748b' }}>hrs</span>
+                      <span style={{ fontSize: '11px', color: '#64748b', whiteSpace: 'nowrap' }}>
+                        min ({formatMinsToHHMM(parseFloat(approvedAfter) || 0)})
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
-                          if (!parseFloat(approvedAfter)) setApprovedAfter(String(liveExtraBreakdown.extra_hours_after));
+                          if (!parseFloat(approvedAfter)) setApprovedAfter(String(liveExtraBreakdown.extra_mins_after));
                           setAfterStatus('approved');
                         }}
                         style={{
@@ -718,7 +744,7 @@ export default function AttendanceAdjustmentModal({
                   <div style={{ fontSize: '11px', color: '#b45309' }}>
                     {record.status === 'ABSENT' && !punchIn
                       ? 'Deducted from Expected Salary only once approved by Admin/Manager'
-                      : `Detected short by ${liveMissingHours.toFixed(2)} hrs (deducted only once approved)`}
+                      : `Detected short by ${formatMinsToHHMM(liveMissingMins)} (${liveMissingMins} min — deducted only once approved)`}
                   </div>
                 </div>
 
@@ -761,21 +787,23 @@ export default function AttendanceAdjustmentModal({
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <input
                       type="number"
-                      step="any"
+                      step="1"
                       min="0"
-                      max="24"
+                      max="1440"
                       value={approvedMissingHours}
                       onChange={(e) => {
                         setApprovedMissingHours(e.target.value);
                         setMissingStatus('approved');
                       }}
-                      style={{ width: '70px', padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
+                      style={{ width: '68px', padding: '4px 8px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
                     />
-                    <span style={{ fontSize: '11px', color: '#92400e' }}>hrs</span>
+                    <span style={{ fontSize: '11px', color: '#92400e', whiteSpace: 'nowrap' }}>
+                      min ({formatMinsToHHMM(parseFloat(approvedMissingHours) || 0)})
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
-                        if (!parseFloat(approvedMissingHours)) setApprovedMissingHours(String(liveMissingHours));
+                        if (!parseFloat(approvedMissingHours)) setApprovedMissingHours(String(liveMissingMins));
                         setMissingStatus('approved');
                       }}
                       style={{

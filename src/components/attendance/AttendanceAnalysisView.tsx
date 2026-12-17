@@ -706,10 +706,36 @@ export default function AttendanceAnalysisView({
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                             <div style={{ fontSize: '11px', color: '#475569', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                               {rec.extra_hours_before > 0 && (
-                                <span style={{ fontWeight: 600, color: '#0369a1' }}>Before: {formatDiffMinutes(rec.extra_hours_before)}</span>
+                                <span
+                                  style={{
+                                    fontWeight: 600,
+                                    color:
+                                      rec.extra_hours_before_status === 'approved'
+                                        ? '#15803d'
+                                        : rec.extra_hours_before_status === 'rejected'
+                                        ? '#b91c1c'
+                                        : '#0369a1',
+                                    textDecoration: rec.extra_hours_before_status === 'rejected' ? 'line-through' : 'none'
+                                  }}
+                                >
+                                  Before: {formatDiffMinutes(rec.extra_hours_before)}
+                                </span>
                               )}
                               {rec.extra_hours_after > 0 && (
-                                <span style={{ fontWeight: 600, color: '#7c3aed' }}>After: {formatDiffMinutes(rec.extra_hours_after)}</span>
+                                <span
+                                  style={{
+                                    fontWeight: 600,
+                                    color:
+                                      rec.extra_hours_after_status === 'approved'
+                                        ? '#15803d'
+                                        : rec.extra_hours_after_status === 'rejected'
+                                        ? '#b91c1c'
+                                        : '#7c3aed',
+                                    textDecoration: rec.extra_hours_after_status === 'rejected' ? 'line-through' : 'none'
+                                  }}
+                                >
+                                  After: {formatDiffMinutes(rec.extra_hours_after)}
+                                </span>
                               )}
                             </div>
                             <div>
@@ -776,26 +802,59 @@ export default function AttendanceAnalysisView({
 
                       {/* Actions */}
                       <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                        <button
-                          onClick={() => {
-                            setSelectedRecord(rec);
-                            setShowAdjustmentModal(true);
-                          }}
-                          style={{
-                            padding: '5px 10px',
-                            backgroundColor: rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial' ? '#f3e8ff' : '#eff6ff',
-                            border: rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial' ? '1px solid #c084fc' : '1px solid #bfdbfe',
-                            color: rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial' ? '#6d28d9' : 'var(--primary)',
-                            borderRadius: '6px',
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            cursor: 'pointer'
-                          }}
-                        >
-                          {rec.extra_hours_status === 'pending' || rec.extra_hours_status === 'partial'
-                            ? 'Review Extra Hrs'
-                            : 'Override / Adjust'}
-                        </button>
+                        {(() => {
+                          const hasPendingExtra =
+                            rec.extra_hours_before_status === 'pending' ||
+                            rec.extra_hours_after_status === 'pending' ||
+                            rec.extra_hours_status === 'pending';
+                          let btnBg = '#eff6ff';
+                          let btnBorder = '1px solid #bfdbfe';
+                          let btnColor = 'var(--primary)';
+                          let btnLabel = 'Override / Adjust';
+
+                          if (hasPendingExtra) {
+                            btnBg = '#f3e8ff';
+                            btnBorder = '1px solid #c084fc';
+                            btnColor = '#6d28d9';
+                            btnLabel = 'Review Extra Hrs';
+                          } else if (rec.extra_hours_status === 'approved') {
+                            btnBg = '#dcfce7';
+                            btnBorder = '1px solid #86efac';
+                            btnColor = '#15803d';
+                            btnLabel = '✓ Approved';
+                          } else if (rec.extra_hours_status === 'partial') {
+                            btnBg = '#fef3c7';
+                            btnBorder = '1px solid #fcd34d';
+                            btnColor = '#92400e';
+                            btnLabel = '◐ Partial';
+                          } else if (rec.extra_hours_status === 'rejected') {
+                            btnBg = '#fee2e2';
+                            btnBorder = '1px solid #fca5a5';
+                            btnColor = '#b91c1c';
+                            btnLabel = '✕ Rejected';
+                          }
+
+                          return (
+                            <button
+                              onClick={() => {
+                                setSelectedRecord(rec);
+                                setShowAdjustmentModal(true);
+                              }}
+                              style={{
+                                padding: '5px 10px',
+                                backgroundColor: btnBg,
+                                border: btnBorder,
+                                color: btnColor,
+                                borderRadius: '6px',
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              {btnLabel}
+                            </button>
+                          );
+                        })()}
                       </td>
 
                     </tr>
