@@ -548,7 +548,7 @@ export default function AttendanceAdjustmentModal({
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <input
                         type="number"
-                        step="0.05"
+                        step="any"
                         min="0"
                         max="24"
                         value={approvedBefore}
@@ -628,7 +628,7 @@ export default function AttendanceAdjustmentModal({
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <input
                         type="number"
-                        step="0.05"
+                        step="any"
                         min="0"
                         max="24"
                         value={approvedAfter}
@@ -761,7 +761,7 @@ export default function AttendanceAdjustmentModal({
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <input
                       type="number"
-                      step="0.05"
+                      step="any"
                       min="0"
                       max="24"
                       value={approvedMissingHours}
