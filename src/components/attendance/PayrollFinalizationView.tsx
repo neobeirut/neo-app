@@ -5,7 +5,7 @@ import {
   DollarSign, Building, User, Search, Download, Lock, CheckCircle2,
   Loader2, Sliders, Eye
 } from 'lucide-react';
-import { reconcileSchedulesAndPunches } from '../../utils/attendanceAnalysis';
+import { reconcileSchedulesAndPunches, formatHoursHHMM } from '../../utils/attendanceAnalysis';
 import { computePayrollFromAnalysis } from '../../utils/payrollCalculation';
 import type { CalculatedPayrollItem } from '../../utils/payrollCalculation';
 import EmployeePayslipModal from './EmployeePayslipModal';
@@ -475,12 +475,12 @@ export default function PayrollFinalizationView({
         
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)' }}>
           <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Total Regular Hours</div>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--text-main)', marginTop: '4px' }}>{summaryKPIs.totalRegHours} hrs</div>
+          <div style={{ fontSize: '24px', fontWeight: 700, color: 'var(--text-main)', marginTop: '4px' }}>{formatHoursHHMM(summaryKPIs.totalRegHours)}</div>
         </div>
 
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)' }}>
           <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>Total Overtime Hours</div>
-          <div style={{ fontSize: '24px', fontWeight: 700, color: '#d97706', marginTop: '4px' }}>{summaryKPIs.totalOtHours} hrs</div>
+          <div style={{ fontSize: '24px', fontWeight: 700, color: '#d97706', marginTop: '4px' }}>{formatHoursHHMM(summaryKPIs.totalOtHours)}</div>
         </div>
 
         <div style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '16px', boxShadow: 'var(--shadow)' }}>
@@ -551,16 +551,16 @@ export default function PayrollFinalizationView({
 
                     {/* Reg Hrs / Pay */}
                     <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                      <div style={{ fontWeight: 600, color: 'var(--text-main)' }}>
-                        {item.salary_type === 'Monthly' ? (item.regular_hours > 0 ? `${item.regular_hours} hrs` : 'Base Salary') : `${item.regular_hours} hrs`}
+                      <div style={{ fontWeight: 600, color: 'var(--text-main)', fontVariantNumeric: 'tabular-nums' }}>
+                        {item.salary_type === 'Monthly' ? (item.regular_hours > 0 ? formatHoursHHMM(item.regular_hours) : 'Base Salary') : formatHoursHHMM(item.regular_hours)}
                       </div>
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>${item.regular_pay.toFixed(2)}</div>
                     </td>
 
                     {/* OT Hrs / Pay */}
                     <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                      <div style={{ fontWeight: 600, color: item.overtime_hours > 0 ? '#d97706' : 'var(--text-main)' }}>
-                        {item.overtime_hours} hrs
+                      <div style={{ fontWeight: 600, color: item.overtime_hours > 0 ? '#d97706' : 'var(--text-main)', fontVariantNumeric: 'tabular-nums' }}>
+                        {formatHoursHHMM(item.overtime_hours)}
                       </div>
                       <div style={{ fontSize: '11px', color: item.overtime_pay > 0 ? '#d97706' : 'var(--text-muted)' }}>
                         +${item.overtime_pay.toFixed(2)} ({item.overtime_rate_multiplier}x)

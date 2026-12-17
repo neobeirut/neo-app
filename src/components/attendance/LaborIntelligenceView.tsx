@@ -4,7 +4,7 @@ import { api } from '../../api/client';
 import { 
   TrendingUp, Calendar, Building, Loader2, PieChart, BarChart3, Sliders
 } from 'lucide-react';
-import { reconcileSchedulesAndPunches } from '../../utils/attendanceAnalysis';
+import { reconcileSchedulesAndPunches, formatHoursHHMM } from '../../utils/attendanceAnalysis';
 
 interface LaborIntelligenceViewProps {
   user?: any;
@@ -379,7 +379,7 @@ export default function LaborIntelligenceView({ user: _user, employees, branches
                     <td style={{ padding: '14px 16px', fontWeight: 600 }}>{item.date}</td>
                     <td style={{ padding: '14px 16px', color: 'var(--primary)', fontWeight: 600 }}>{item.shift_name} ({item.start_time} - {item.end_time})</td>
                     <td style={{ padding: '14px 16px', textAlign: 'center', fontWeight: 600 }}>${item.wage.toFixed(2)}/hr</td>
-                    <td style={{ padding: '14px 16px', textAlign: 'center', fontWeight: 700 }}>{item.durationHrs} hrs</td>
+                    <td style={{ padding: '14px 16px', textAlign: 'center', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(item.durationHrs)}</td>
                     <td style={{ padding: '14px 16px', textAlign: 'right', fontWeight: 800, color: '#15803d' }}>${item.projectedCost.toFixed(2)}</td>
                   </tr>
                 ))}
@@ -426,8 +426,8 @@ export default function LaborIntelligenceView({ user: _user, employees, branches
                   <tr key={row.date + idx} style={{ borderBottom: '1px solid var(--border)' }}>
                     <td style={{ padding: '14px 16px', fontWeight: 700, color: 'var(--text-main)' }}>{row.date}</td>
                     <td style={{ padding: '14px 16px', color: 'var(--text-muted)' }}>{row.branch}</td>
-                    <td style={{ padding: '14px 16px', textAlign: 'center' }}>{row.scheduledHours} hrs</td>
-                    <td style={{ padding: '14px 16px', textAlign: 'center', fontWeight: 600 }}>{row.actualHours} hrs</td>
+                    <td style={{ padding: '14px 16px', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(row.scheduledHours)}</td>
+                    <td style={{ padding: '14px 16px', textAlign: 'center', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(row.actualHours)}</td>
                     <td style={{ padding: '14px 16px', textAlign: 'right', fontWeight: 700, color: '#b91c1c' }}>${row.laborCost.toFixed(2)}</td>
                     <td style={{ padding: '14px 16px', textAlign: 'right', fontWeight: 700, color: '#15803d' }}>${row.salesRevenue.toFixed(2)}</td>
                     <td style={{ padding: '14px 16px', textAlign: 'center', fontWeight: 800 }}>{row.laborPct}%</td>

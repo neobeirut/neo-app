@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Printer, DollarSign, ShieldCheck, Save, CheckCircle2, Loader2, Bus } from 'lucide-react';
 import type { CalculatedPayrollItem } from '../../utils/payrollCalculation';
 import { api } from '../../api/client';
+import { formatHoursHHMM } from '../../utils/attendanceAnalysis';
 
 interface EmployeePayslipModalProps {
   isOpen: boolean;
@@ -211,7 +212,7 @@ export default function EmployeePayslipModal({
                 <tr style={{ borderBottom: '1px solid var(--border)' }}>
                   <td style={{ padding: '11px 14px', fontWeight: 600 }}>Base Regular Salary</td>
                   <td style={{ padding: '11px 14px', textAlign: 'center' }}>
-                    {item.salary_type === 'Hourly' ? `${item.regular_hours} hrs` : 'Monthly base'}
+                    {item.salary_type === 'Hourly' ? formatHoursHHMM(item.regular_hours) : 'Monthly base'}
                   </td>
                   <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 600 }}>${baseSalary.toFixed(2)}</td>
                 </tr>
@@ -219,7 +220,7 @@ export default function EmployeePayslipModal({
                 {overtimePay > 0 && (
                   <tr style={{ borderBottom: '1px solid var(--border)' }}>
                     <td style={{ padding: '11px 14px', fontWeight: 600 }}>Overtime Pay ({item.overtime_rate_multiplier || 1.5}x Multiplier)</td>
-                    <td style={{ padding: '11px 14px', textAlign: 'center' }}>{item.overtime_hours} hrs</td>
+                    <td style={{ padding: '11px 14px', textAlign: 'center' }}>{formatHoursHHMM(item.overtime_hours)}</td>
                     <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 600, color: '#d97706' }}>+${overtimePay.toFixed(2)}</td>
                   </tr>
                 )}

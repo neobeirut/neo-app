@@ -18,6 +18,7 @@ import {
   calculateTipsDistribution, 
   DEFAULT_DEPARTMENT_FACTORS 
 } from '../utils/tipsCalculation';
+import { formatHoursHHMM } from '../utils/attendanceAnalysis';
 import type {
   TipsCalculationMode, 
   DepartmentFactorMap, 
@@ -560,7 +561,7 @@ export default function TipsDistributionScreen() {
                                 )}
                               </div>
                             </td>
-                            <td style={tdStyle}><span style={{ color: 'var(--text-muted)' }}>{d.expected_hours || '0'}h</span></td>
+                            <td style={tdStyle}><span style={{ color: 'var(--text-muted)' }}>{formatHoursHHMM(Number(d.expected_hours) || 0)}</span></td>
                             
                             <td style={tdStyle}>
                               <input 
@@ -603,8 +604,8 @@ export default function TipsDistributionScreen() {
                         <td colSpan={3} style={{ padding: '8px 16px', fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
                           {dept} Subtotal ({deptItems.length} staff)
                         </td>
-                        <td style={{ padding: '8px 16px', fontSize: '12px', fontWeight: 700, textAlign: 'center', color: '#374151' }}>
-                          {deptHours.toFixed(1)}h
+                        <td style={{ padding: '8px 16px', fontSize: '12px', fontWeight: 700, textAlign: 'center', color: '#374151', fontVariantNumeric: 'tabular-nums' }}>
+                          {formatHoursHHMM(deptHours)}
                         </td>
                         <td style={{ padding: '8px 16px' }} />
                         <td style={{ padding: '8px 16px', fontSize: '12px', fontWeight: 700, color: '#374151' }}>
@@ -649,7 +650,7 @@ export default function TipsDistributionScreen() {
                         )}
                       </div>
                     </td>
-                    <td style={tdStyle}><span style={{ color: 'var(--text-muted)' }}>{d.expected_hours || '0'}h</span></td>
+                    <td style={tdStyle}><span style={{ color: 'var(--text-muted)' }}>{formatHoursHHMM(Number(d.expected_hours) || 0)}</span></td>
                     
                     <td style={tdStyle}>
                       <input 
@@ -692,8 +693,8 @@ export default function TipsDistributionScreen() {
                 <td colSpan={3} style={{ padding: '14px 16px', fontSize: '14px', color: '#111827' }}>
                   GRAND TOTAL ({distribution.length} Staff)
                 </td>
-                <td style={{ padding: '14px 16px', textAlign: 'center', fontSize: '14px', color: '#111827' }}>
-                  {distribution.reduce((s, d) => s + (parseFloat(String(d.actual_hours_worked)) || 0), 0).toFixed(1)}h
+                <td style={{ padding: '14px 16px', textAlign: 'center', fontSize: '14px', color: '#111827', fontVariantNumeric: 'tabular-nums' }}>
+                  {formatHoursHHMM(distribution.reduce((s, d) => s + (parseFloat(String(d.actual_hours_worked)) || 0), 0))}
                 </td>
                 <td style={{ padding: '14px 16px' }} />
                 <td style={{ padding: '14px 16px', fontSize: '14px', color: '#111827' }}>

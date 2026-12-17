@@ -5,7 +5,7 @@ import {
   DollarSign, Building, User, Search, Download, Lock, Unlock,
   Loader2, Sliders, ShieldCheck, ChevronDown, ChevronUp, FileText, Eye
 } from 'lucide-react';
-import { reconcileSchedulesAndPunches } from '../../utils/attendanceAnalysis';
+import { reconcileSchedulesAndPunches, formatHoursHHMM } from '../../utils/attendanceAnalysis';
 import { computePayrollFromAnalysis } from '../../utils/payrollCalculation';
 import type { CalculatedPayrollItem } from '../../utils/payrollCalculation';
 import EmployeePayslipModal from './EmployeePayslipModal';
@@ -884,8 +884,8 @@ export default function PayrollValidationScreen({
                       </div>
 
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '12px' }}>
-                        <div><span style={{ color: 'var(--text-muted)' }}>Scheduled Hours:</span> <strong style={{ color: 'var(--text-main)' }}>{item.scheduled_hours}h</strong></div>
-                        <div><span style={{ color: 'var(--text-muted)' }}>Actual Hours:</span> <strong style={{ color: 'var(--primary)' }}>{item.actual_hours}h</strong></div>
+                        <div><span style={{ color: 'var(--text-muted)' }}>Scheduled Hours:</span> <strong style={{ color: 'var(--text-main)' }}>{formatHoursHHMM(item.scheduled_hours)}</strong></div>
+                        <div><span style={{ color: 'var(--text-muted)' }}>Actual Hours:</span> <strong style={{ color: 'var(--primary)' }}>{formatHoursHHMM(item.actual_hours)}</strong></div>
                         <div><span style={{ color: 'var(--text-muted)' }}>Worked Days:</span> <strong>{item.worked_days} d</strong></div>
                         <div><span style={{ color: 'var(--text-muted)' }}>Absent Days:</span> <strong style={{ color: item.absent_days > 0 ? '#dc2626' : 'var(--text-main)' }}>{item.absent_days} d</strong></div>
                         <div><span style={{ color: 'var(--text-muted)' }}>Vacation Days:</span> <strong>{item.vacation_days} d</strong></div>
@@ -909,11 +909,11 @@ export default function PayrollValidationScreen({
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                           <span style={{ color: 'var(--text-muted)' }}>Regular Pay:</span>
-                          <strong>${item.regular_pay.toFixed(2)} ({item.regular_hours}h)</strong>
+                          <strong>${item.regular_pay.toFixed(2)} ({formatHoursHHMM(item.regular_hours)})</strong>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                           <span style={{ color: 'var(--text-muted)' }}>Overtime Pay ({item.overtime_rate_multiplier}x):</span>
-                          <strong style={{ color: '#d97706' }}>+${item.overtime_pay.toFixed(2)} ({item.overtime_hours}h)</strong>
+                          <strong style={{ color: '#d97706' }}>+${item.overtime_pay.toFixed(2)} ({formatHoursHHMM(item.overtime_hours)})</strong>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                           <span style={{ color: 'var(--text-muted)' }}>System Deductions:</span>

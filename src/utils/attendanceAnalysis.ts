@@ -53,6 +53,27 @@ export interface ReconciliationRecord {
 export const DEFAULT_EXTRA_HOURS_GRACE_MINS = 15;
 
 /**
+ * Formats decimal hours as 60-minute hh:mm (e.g. 7.81 -> "7:49", 8.97 -> "8:58", 10 -> "10:00").
+ */
+export function formatHoursHHMM(hours: number | null | undefined): string {
+  const totalMins = Math.round((Number(hours) || 0) * 60);
+  const sign = totalMins < 0 ? '-' : '';
+  const absMins = Math.abs(totalMins);
+  const h = Math.floor(absMins / 60);
+  const m = absMins % 60;
+  return `${sign}${h}:${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Formats an hour difference / variance in minutes (e.g. 0.9167 -> "+55m", -0.5 -> "-30m", 0 -> "0m").
+ */
+export function formatDiffMinutes(hours: number | null | undefined, showPlus = true): string {
+  const totalMins = Math.round((Number(hours) || 0) * 60);
+  if (totalMins === 0) return '0m';
+  return `${totalMins > 0 && showPlus ? '+' : ''}${totalMins}m`;
+}
+
+/**
  * Calculates extra hours BEFORE scheduled shift start and AFTER scheduled shift end.
  * Applies a grace period (default 15 minutes): extra time only counts if >= gracePeriodMins.
  * Handles overnight shifts (e.g. 20:00 -> 04:00) cleanly.

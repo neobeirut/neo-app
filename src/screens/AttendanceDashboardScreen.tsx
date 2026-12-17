@@ -14,6 +14,8 @@ import {
 import {
   calculateExtraHoursBreakdown,
   deriveExtraHoursOverallStatus,
+  formatHoursHHMM,
+  formatDiffMinutes,
   type ExtraHoursSegmentStatus
 } from '../utils/attendanceAnalysis';
 import * as XLSX from 'xlsx';
@@ -1185,16 +1187,16 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                       </div>
                       <div style={statBoxStyle}>
                         <span style={statLabelStyle}>Contract Hours</span>
-                        <span style={statValueStyle}>{group.totalContractHours.toFixed(2)} hrs</span>
+                        <span style={statValueStyle}>{formatHoursHHMM(group.totalContractHours)}</span>
                       </div>
                       <div style={statBoxStyle}>
                         <span style={statLabelStyle}>Actual Hours</span>
-                        <span style={statValueStyle}>{group.totalActualHours.toFixed(2)} hrs</span>
+                        <span style={statValueStyle}>{formatHoursHHMM(group.totalActualHours)}</span>
                       </div>
                       <div style={statBoxStyle}>
                         <span style={statLabelStyle}>Approved Extra</span>
                         <span style={{ ...statValueStyle, color: '#7c3aed', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          {group.totalApprovedExtraHours.toFixed(2)} hrs
+                          {formatHoursHHMM(group.totalApprovedExtraHours)}
                           {group.pendingExtraCount > 0 && (
                             <span style={{ fontSize: '10px', padding: '2px 6px', borderRadius: '999px', backgroundColor: '#f3e8ff', color: '#6d28d9', fontWeight: 700 }}>
                               {group.pendingExtraCount} pending
@@ -1331,16 +1333,16 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                                   ${log.computedWage.toFixed(2)}/hr
                                   <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>({emp.salary_type})</div>
                                 </td>
-                                <td style={{ padding: '12px 16px' }}>{log.contractHours.toFixed(2)} hrs</td>
-                                <td style={{ padding: '12px 16px', fontWeight: 600 }}>{log.actualHours.toFixed(2)} hrs</td>
+                                <td style={{ padding: '12px 16px', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(log.contractHours)}</td>
+                                <td style={{ padding: '12px 16px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(log.actualHours)}</td>
                                 <td style={{ padding: '12px 16px' }}>
                                   {log.extraInfo && log.extraInfo.extraTotal > 0 ? (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '11px' }}>
                                       {log.extraInfo.extraBefore > 0 && (
-                                        <span style={{ color: '#0369a1', fontWeight: 600 }}>Before: +{log.extraInfo.extraBefore.toFixed(2)}h</span>
+                                        <span style={{ color: '#0369a1', fontWeight: 600 }}>Before: {formatDiffMinutes(log.extraInfo.extraBefore)}</span>
                                       )}
                                       {log.extraInfo.extraAfter > 0 && (
-                                        <span style={{ color: '#7c3aed', fontWeight: 600 }}>After: +{log.extraInfo.extraAfter.toFixed(2)}h</span>
+                                        <span style={{ color: '#7c3aed', fontWeight: 600 }}>After: {formatDiffMinutes(log.extraInfo.extraAfter)}</span>
                                       )}
                                     </div>
                                   ) : (
@@ -1351,7 +1353,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                                   {log.extraInfo && log.extraInfo.extraTotal > 0 ? (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
                                       <span style={{ fontWeight: 700, color: log.extraInfo.approvedTotal > 0 ? '#15803d' : '#64748b' }}>
-                                        {log.extraInfo.approvedTotal.toFixed(2)} hrs
+                                        {formatDiffMinutes(log.extraInfo.approvedTotal, false)}
                                       </span>
                                       <span
                                         style={{
@@ -1423,10 +1425,10 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                         <tfoot>
                           <tr style={{ backgroundColor: '#f8fafc', fontWeight: 700, borderTop: '2px solid var(--border)' }}>
                             <td colSpan={8} style={{ padding: '12px 16px', textAlign: 'right' }}>Total:</td>
-                            <td style={{ padding: '12px 16px' }}>{group.totalContractHours.toFixed(2)} hrs</td>
-                            <td style={{ padding: '12px 16px' }}>{group.totalActualHours.toFixed(2)} hrs</td>
+                            <td style={{ padding: '12px 16px', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(group.totalContractHours)}</td>
+                            <td style={{ padding: '12px 16px', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(group.totalActualHours)}</td>
                             <td style={{ padding: '12px 16px' }}></td>
-                            <td style={{ padding: '12px 16px', color: '#7c3aed' }}>{group.totalApprovedExtraHours.toFixed(2)} hrs</td>
+                            <td style={{ padding: '12px 16px', color: '#7c3aed', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(group.totalApprovedExtraHours)}</td>
                             <td style={{ padding: '12px 16px', color: '#137333', fontSize: '14px' }}>${group.totalEarnings.toFixed(2)}</td>
                             <td></td>
                           </tr>
@@ -1717,7 +1719,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                         Extra Hours (Before & After Shift)
                       </span>
                       <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', backgroundColor: '#ede9fe', color: '#6d28d9' }}>
-                        Approved: {totalAppr.toFixed(2)}h / {editLiveExtraBreakdown.extra_hours_total.toFixed(2)}h
+                        Approved: {formatHoursHHMM(totalAppr)} / {formatHoursHHMM(editLiveExtraBreakdown.extra_hours_total)}
                       </span>
                     </div>
 
@@ -1727,7 +1729,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                         <div style={{ fontSize: '12px', fontWeight: 700, color: '#1e293b' }}>Before Shift</div>
                         <div style={{ fontSize: '11px', color: '#64748b' }}>
                           {editLiveExtraBreakdown.extra_hours_before > 0
-                            ? `+${editLiveExtraBreakdown.extra_hours_before.toFixed(2)}h (${editLiveExtraBreakdown.extra_mins_before}m early)`
+                            ? `+${formatHoursHHMM(editLiveExtraBreakdown.extra_hours_before)} (${editLiveExtraBreakdown.extra_mins_before}m early)`
                             : 'None'}
                         </div>
                       </div>
@@ -1735,7 +1737,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <input
                             type="number"
-                            step="0.05"
+                            step="any"
                             min="0"
                             max="24"
                             value={formApprovedBefore}
@@ -1745,6 +1747,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                             }}
                             style={{ width: '66px', padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
                           />
+                          <span style={{ fontSize: '11px', color: '#64748b' }}>({formatHoursHHMM(parseFloat(formApprovedBefore) || 0)})</span>
                           <button
                             type="button"
                             onClick={() => {
@@ -1801,7 +1804,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                         </div>
                         <div style={{ fontSize: '11px', color: '#64748b' }}>
                           {editLiveExtraBreakdown.extra_hours_after > 0
-                            ? `+${editLiveExtraBreakdown.extra_hours_after.toFixed(2)}h (${editLiveExtraBreakdown.extra_mins_after}m)`
+                            ? `+${formatHoursHHMM(editLiveExtraBreakdown.extra_hours_after)} (${editLiveExtraBreakdown.extra_mins_after}m)`
                             : 'None'}
                         </div>
                       </div>
@@ -1809,7 +1812,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <input
                             type="number"
-                            step="0.05"
+                            step="any"
                             min="0"
                             max="24"
                             value={formApprovedAfter}
@@ -1819,6 +1822,7 @@ export default function AttendanceDashboardScreen({ user, permissions }: { user:
                             }}
                             style={{ width: '66px', padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '12px', fontWeight: 600 }}
                           />
+                          <span style={{ fontSize: '11px', color: '#64748b' }}>({formatHoursHHMM(parseFloat(formApprovedAfter) || 0)})</span>
                           <button
                             type="button"
                             onClick={() => {

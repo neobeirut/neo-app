@@ -4,7 +4,7 @@ import { api } from '../../api/client';
 import {
   FileText, Building, User, Search, Download, Printer, RefreshCw, Loader2
 } from 'lucide-react';
-import { reconcileSchedulesAndPunches } from '../../utils/attendanceAnalysis';
+import { reconcileSchedulesAndPunches, formatHoursHHMM, formatDiffMinutes } from '../../utils/attendanceAnalysis';
 import { computePayrollFromAnalysis } from '../../utils/payrollCalculation';
 import { REPORT_TYPES_LIST, generateLaborCostByBranch, generateLaborCostByDepartment } from '../../utils/reportsEngine';
 import type { ReportType } from '../../utils/reportsEngine';
@@ -509,7 +509,7 @@ export default function AttendanceReportsView({
                         <td style={{ padding: '12px 16px', fontWeight: 600 }}>{l.date}</td>
                         <td style={{ padding: '12px 16px', textAlign: 'center', color: '#059669', fontWeight: 600 }}>{l.punch_in ? new Date(l.punch_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--'}</td>
                         <td style={{ padding: '12px 16px', textAlign: 'center', color: '#dc2626', fontWeight: 600 }}>{l.punch_out ? new Date(l.punch_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '--'}</td>
-                        <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: 'var(--primary)' }}>{durationHrs}h</td>
+                        <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: 'var(--primary)', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(durationHrs)}</td>
                         <td style={{ padding: '12px 16px', textAlign: 'center' }}>
                           <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '8px', backgroundColor: l.is_excused ? '#dcfce7' : '#f1f5f9', color: l.is_excused ? '#15803d' : '#64748b' }}>
                             {l.is_excused ? 'EXCUSED' : 'NORMAL'}
@@ -527,9 +527,9 @@ export default function AttendanceReportsView({
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Employee</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Position / Branch</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Date</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Scheduled Hrs</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Actual Hrs</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Variance</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Scheduled (hh:mm)</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Actual (hh:mm)</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Diff (Mins)</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Discrepancy Flags</th>
                   </tr>
                 </thead>
@@ -546,10 +546,10 @@ export default function AttendanceReportsView({
                         <td style={{ padding: '12px 16px', fontWeight: 700 }}>{r.employee_name}</td>
                         <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>{r.position} • {r.branch}</td>
                         <td style={{ padding: '12px 16px', fontWeight: 600 }}>{r.date}</td>
-                        <td style={{ padding: '12px 16px', textAlign: 'center' }}>{r.scheduled_hours}h</td>
-                        <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: 'var(--primary)' }}>{r.actual_hours}h</td>
-                        <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: r.variance_hours >= 0 ? '#059669' : '#dc2626' }}>
-                          {r.variance_hours >= 0 ? `+${r.variance_hours}h` : `${r.variance_hours}h`}
+                        <td style={{ padding: '12px 16px', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(r.scheduled_hours)}</td>
+                        <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: 'var(--primary)', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(r.actual_hours)}</td>
+                        <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: r.variance_hours >= 0 ? '#059669' : '#dc2626', fontVariantNumeric: 'tabular-nums' }}>
+                          {formatDiffMinutes(r.variance_hours)}
                         </td>
                         <td style={{ padding: '12px 16px', textAlign: 'center' }}>
                           {r.flags.length > 0 ? (
@@ -587,8 +587,8 @@ export default function AttendanceReportsView({
                       <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>{p.position} • {p.branch}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'center' }}>{p.salary_type}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 600 }}>${p.base_rate}</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center' }}>{p.regular_hours}h</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 800, color: '#d97706' }}>{p.overtime_hours}h</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(p.regular_hours)}</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 800, color: '#d97706', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(p.overtime_hours)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 600 }}>{p.overtime_rate_multiplier}x</td>
                       <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: '#d97706' }}>+${p.overtime_pay.toFixed(2)}</td>
                     </tr>
@@ -616,7 +616,7 @@ export default function AttendanceReportsView({
                     <tr key={p.employee_id} style={{ borderBottom: '1px solid var(--border)' }}>
                       <td style={{ padding: '12px 16px', fontWeight: 700 }}>{p.employee_name}</td>
                       <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>{p.position} • {p.branch}</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: '#b45309' }}>{p.approved_overtime}h</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: '#b45309', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(p.approved_overtime)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: '#059669' }}>+${p.bonus.toFixed(2)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 700, color: '#dc2626' }}>-${p.deductions.toFixed(2)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'center' }}>${p.transportation.toFixed(2)}</td>
@@ -645,8 +645,8 @@ export default function AttendanceReportsView({
                     <tr key={idx} style={{ borderBottom: '1px solid var(--border)' }}>
                       <td style={{ padding: '12px 16px', fontWeight: 700 }}>{b.group_name}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'center' }}>{b.employee_count}</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center' }}>{b.total_regular_hours}h</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center', color: '#d97706', fontWeight: 600 }}>{b.total_overtime_hours}h</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(b.total_regular_hours)}</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', color: '#d97706', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(b.total_overtime_hours)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'right' }}>${b.total_estimated_payroll.toFixed(2)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: 'var(--primary)' }}>${b.total_final_payroll.toFixed(2)}</td>
                     </tr>
@@ -670,8 +670,8 @@ export default function AttendanceReportsView({
                     <tr key={idx} style={{ borderBottom: '1px solid var(--border)' }}>
                       <td style={{ padding: '12px 16px', fontWeight: 700 }}>{d.group_name}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'center' }}>{d.employee_count}</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center' }}>{d.total_regular_hours}h</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center', color: '#d97706', fontWeight: 600 }}>{d.total_overtime_hours}h</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(d.total_regular_hours)}</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', color: '#d97706', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(d.total_overtime_hours)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'right' }}>${d.total_estimated_payroll.toFixed(2)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: 'var(--primary)' }}>${d.total_final_payroll.toFixed(2)}</td>
                     </tr>
@@ -697,9 +697,9 @@ export default function AttendanceReportsView({
                     <tr key={p.employee_id} style={{ borderBottom: '1px solid var(--border)' }}>
                       <td style={{ padding: '12px 16px', fontWeight: 700 }}>{p.employee_name}</td>
                       <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>{p.position} • {p.branch}</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center' }}>{p.scheduled_hours}h</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 600 }}>{p.actual_hours}h</td>
-                      <td style={{ padding: '12px 16px', textAlign: 'center', color: '#d97706', fontWeight: 600 }}>{p.overtime_hours}h</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(p.scheduled_hours)}</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(p.actual_hours)}</td>
+                      <td style={{ padding: '12px 16px', textAlign: 'center', color: '#d97706', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{formatHoursHHMM(p.overtime_hours)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'right' }}>${p.estimated_payroll.toFixed(2)}</td>
                       <td style={{ padding: '12px 16px', textAlign: 'right', fontWeight: 800, color: 'var(--primary)' }}>${p.final_payroll.toFixed(2)}</td>
                     </tr>
