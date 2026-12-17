@@ -574,8 +574,8 @@ export default function AttendanceReportsView({
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Position / Branch</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Salary Type</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Base Rate</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Regular Hours</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 700, textAlign: 'center', color: '#d97706' }}>Overtime Hours</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Regular (hh:mm)</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 700, textAlign: 'center', color: '#d97706' }}>Approved OT (hh:mm)</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>OT Multiplier</th>
                     <th style={{ padding: '14px 16px', fontWeight: 800, textAlign: 'right', color: '#d97706' }}>Total Overtime Pay</th>
                   </tr>
@@ -601,7 +601,7 @@ export default function AttendanceReportsView({
                   <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid var(--border)' }}>
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Employee</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Position / Branch</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Approved OT (hrs)</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Approved OT (hh:mm)</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center', color: '#059669' }}>Bonus ($)</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center', color: '#dc2626' }}>Deductions ($)</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Transport ($)</th>
@@ -634,8 +634,8 @@ export default function AttendanceReportsView({
                   <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid var(--border)' }}>
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Branch Name</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Staff Count</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Regular Hours</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Overtime Hours</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Regular (hh:mm)</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Approved OT (hh:mm)</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'right' }}>Estimated Payroll</th>
                     <th style={{ padding: '14px 16px', fontWeight: 700, textAlign: 'right', color: 'var(--primary)' }}>Final Approved Payroll</th>
                   </tr>
@@ -659,8 +659,8 @@ export default function AttendanceReportsView({
                   <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid var(--border)' }}>
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Department / Position</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Staff Count</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Regular Hours</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Overtime Hours</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Regular (hh:mm)</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Approved OT (hh:mm)</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'right' }}>Estimated Payroll</th>
                     <th style={{ padding: '14px 16px', fontWeight: 700, textAlign: 'right', color: 'var(--primary)' }}>Final Approved Payroll</th>
                   </tr>
@@ -685,9 +685,9 @@ export default function AttendanceReportsView({
                   <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid var(--border)' }}>
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Employee</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600 }}>Position / Branch</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Sched. Hrs</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Actual Hrs</th>
-                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>OT Hrs</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Sched. (hh:mm)</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Actual (hh:mm)</th>
+                    <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'center' }}>Approved OT</th>
                     <th style={{ padding: '14px 16px', fontWeight: 600, textAlign: 'right' }}>Estimated Payroll</th>
                     <th style={{ padding: '14px 16px', fontWeight: 700, textAlign: 'right', color: 'var(--primary)' }}>Final Payroll</th>
                   </tr>

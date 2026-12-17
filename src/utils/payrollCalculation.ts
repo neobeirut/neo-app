@@ -156,7 +156,10 @@ export function computePayrollFromAnalysis({
     totalRegHours = Math.round(totalRegHours * 100) / 100;
     totalOtHours = Math.round(totalOtHours * 100) / 100;
     totalApprovedExtraHours = Math.round(totalApprovedExtraHours * 100) / 100;
-    const defaultApprovedOvertime = hasReviewedExtraHours ? totalApprovedExtraHours : totalOtHours;
+    // Payroll reports & overtime pay must strictly use manager-approved overtime hours
+    // (pending or rejected extra hours are excluded until approved).
+    const approvedOvertimeHours = totalApprovedExtraHours;
+    void hasReviewedExtraHours;
 
     let regularPay = 0;
     let overtimePay = 0;
@@ -168,7 +171,7 @@ export function computePayrollFromAnalysis({
     if (salaryType === 'Hourly') {
       regularPay = Math.round((totalRegHours * baseRate) * 100) / 100;
       const otRate = baseRate * overtimeMultiplier;
-      overtimePay = Math.round((totalOtHours * otRate) * 100) / 100;
+      overtimePay = Math.round((approvedOvertimeHours * otRate) * 100) / 100;
     } else {
       // Monthly Salaried calculation: deduct absent days AND unpaid leave days from base salary
       // If attendance is not tracked (fixed salary, no punch in/out), absent days are not penalized
@@ -176,7 +179,7 @@ export function computePayrollFromAnalysis({
       const hourlyEquivalent = Math.round((dailyRate / 9) * 100) / 100;
 
       regularPay = baseRate;
-      overtimePay = Math.round((totalOtHours * (hourlyEquivalent * overtimeMultiplier)) * 100) / 100;
+      overtimePay = Math.round((approvedOvertimeHours * (hourlyEquivalent * overtimeMultiplier)) * 100) / 100;
       systemDeductions = Math.round(((effectiveAbsentDays + unpaidLeaveDays) * dailyRate) * 100) / 100;
     }
 
@@ -202,16 +205,16 @@ export function computePayrollFromAnalysis({
       early_out_count: earlyOutCount,
 
       regular_pay: regularPay,
-      overtime_hours: totalOtHours,
+      overtime_hours: approvedOvertimeHours,
       overtime_rate_multiplier: overtimeMultiplier,
       overtime_pay: overtimePay,
       system_deductions: systemDeductions,
       system_allowances: systemAllowances,
       estimated_payroll: estimatedPayroll,
 
-      // Default Manager Overrides (initialized to estimated values; respects reviewed extra hours)
+      // Default Manager Overrides (initialized to estimated values; strictly uses approved overtime)
       approved_hours: totalRegHours,
-      approved_overtime: defaultApprovedOvertime,
+      approved_overtime: approvedOvertimeHours,
       bonus: 0,
       deductions: systemDeductions,
       transportation_daily_rate: transDailyRate,
