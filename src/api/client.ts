@@ -3868,6 +3868,35 @@ export const api = {
     return { success: true };
   },
 
+  getExtraHoursRateMultiplier: async (restaurantId?: string): Promise<number> => {
+    const rid = restaurantId || getRestaurantId();
+    try {
+      if (rid) {
+        const { data: resto } = await supabase
+          .from('restaurants')
+          .select('settings')
+          .eq('id', rid)
+          .maybeSingle();
+        const rVal = resto?.settings?.extra_hours_rate_multiplier;
+        if (rVal !== undefined && rVal !== null && !Number.isNaN(Number(rVal)) && Number(rVal) > 0) {
+          return Number(rVal);
+        }
+      }
+      const { data: appRow } = await supabase
+        .from('app_settings')
+        .select('setting_value')
+        .eq('setting_key', 'extra_hours_rate_multiplier')
+        .maybeSingle();
+      if (appRow?.setting_value !== undefined && appRow?.setting_value !== null) {
+        const parsed = parseFloat(String(appRow.setting_value));
+        if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+      }
+    } catch (e) {
+      console.warn('Error loading extra_hours_rate_multiplier:', e);
+    }
+    return 1.0;
+  },
+
   getExchangeRate: async (restaurantId?: string) => {
     if (restaurantId) {
       const { data, error } = await supabase

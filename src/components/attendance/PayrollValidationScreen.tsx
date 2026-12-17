@@ -61,7 +61,13 @@ export default function PayrollValidationScreen({
   const [filterBranch, setFilterBranch] = useState('All');
   const [filterEmployee, setFilterEmployee] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [overtimeMultiplier, setOvertimeMultiplier] = useState(1.5);
+  const [overtimeMultiplier, setOvertimeMultiplier] = useState(1.0);
+
+  useEffect(() => {
+    api.getExtraHoursRateMultiplier(user?.restaurant_id).then((rate) => {
+      if (rate && rate > 0) setOvertimeMultiplier(rate);
+    });
+  }, [user?.restaurant_id]);
 
   // DB Data
   const [schedules, setSchedules] = useState<any[]>([]);
@@ -746,9 +752,12 @@ export default function PayrollValidationScreen({
               <Sliders size={14} style={{ color: '#d97706' }} />
               <span style={{ fontSize: '12px', fontWeight: 600, color: '#92400e' }}>OT Multiplier:</span>
               <select value={overtimeMultiplier} onChange={(e) => setOvertimeMultiplier(parseFloat(e.target.value))} style={{ ...inputStyle, border: 'none', backgroundColor: 'transparent', padding: '6px 0', cursor: 'pointer', fontWeight: 700, color: '#b45309' }}>
-                <option value={1.0}>1.0x Rate</option>
+                {![1.0, 1.25, 1.5, 2.0].includes(overtimeMultiplier) && (
+                  <option value={overtimeMultiplier}>{overtimeMultiplier}x Rate (Company Setting)</option>
+                )}
+                <option value={1.0}>1.0x Rate (Straight Time)</option>
                 <option value={1.25}>1.25x Rate</option>
-                <option value={1.5}>1.5x Rate (Standard)</option>
+                <option value={1.5}>1.5x Rate</option>
                 <option value={2.0}>2.0x Double Rate</option>
               </select>
             </div>

@@ -162,10 +162,12 @@ DECLARE
   v_approved_absent_days INT := 0;
   v_pending_absent_days INT := 0;
   v_actual_salary_base NUMERIC := 0;
+  v_extra_rate_multiplier NUMERIC := 1.0;
   v_extra_hours_pay NUMERIC := 0;
   v_missing_deduction NUMERIC := 0;
   v_expected_salary NUMERIC := 0;
   v_daily_records JSONB := '[]'::JSONB;
+  v_setting_text TEXT;
 BEGIN
   SELECT *
   INTO v_emp
@@ -175,6 +177,25 @@ BEGIN
 
   IF NOT FOUND THEN
     RETURN jsonb_build_object('error', 'Employee not found');
+  END IF;
+
+  -- Load dynamic Extra Hours Rate Multiplier from Company Settings (restaurants.settings -> app_settings -> default 1.0)
+  IF v_emp.restaurant_id IS NOT NULL THEN
+    SELECT NULLIF(TRIM(settings->>'extra_hours_rate_multiplier'), '')
+    INTO v_setting_text
+    FROM public.restaurants
+    WHERE id::TEXT = v_emp.restaurant_id::TEXT
+    LIMIT 1;
+  END IF;
+  IF v_setting_text IS NULL THEN
+    SELECT NULLIF(TRIM(setting_value), '')
+    INTO v_setting_text
+    FROM public.app_settings
+    WHERE setting_key = 'extra_hours_rate_multiplier'
+    LIMIT 1;
+  END IF;
+  IF v_setting_text IS NOT NULL AND v_setting_text ~ '^[0-9]+(\.[0-9]+)?$' THEN
+    v_extra_rate_multiplier := GREATEST(0.1, v_setting_text::NUMERIC);
   END IF;
 
   v_salary_type := COALESCE(NULLIF(TRIM(v_emp.salary_type), ''), 'Monthly');
@@ -323,8 +344,8 @@ BEGIN
     v_daily_records
   FROM combined;
 
-  -- Straight time (1.0x) for Approved Extra Hours
-  v_extra_hours_pay := ROUND((v_approved_extra_hours * v_hourly_rate)::NUMERIC, 2);
+  -- Dynamic company Extra Hours Rate Multiplier (configured in Company Settings, default 1.0x)
+  v_extra_hours_pay := ROUND((v_approved_extra_hours * v_hourly_rate * v_extra_rate_multiplier)::NUMERIC, 2);
 
   -- Deductions apply ONLY for Admin/Manager-approved missing days & approved missing hours
   v_missing_deduction := ROUND(
@@ -348,6 +369,7 @@ BEGIN
     'salary_type', v_salary_type,
     'hourly_rate', ROUND(v_hourly_rate::NUMERIC, 2),
     'daily_rate', v_daily_rate,
+    'extra_hours_rate_multiplier', v_extra_rate_multiplier,
     'monthly_summary', jsonb_build_object(
       'worked_hours_month', ROUND(v_worked_hours_month::NUMERIC, 2),
       'scheduled_hours_month', ROUND(v_scheduled_hours_month::NUMERIC, 2),

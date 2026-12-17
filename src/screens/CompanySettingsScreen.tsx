@@ -11,7 +11,8 @@ import {
   Store,
   Info,
   Palette,
-  FileText
+  FileText,
+  Clock
 } from 'lucide-react';
 import { supabase } from '../api/supabase';
 import { api, getRestaurantId } from '../api/client';
@@ -40,6 +41,8 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
   const [exchangeRate, setExchangeRate] = useState<number>(89500);
   const [vatRate, setVatRate] = useState<number>(11);
   const [isVatSubscribed, setIsVatSubscribed] = useState<boolean>(true);
+  const [auditDiscrepancyThresholdUsd, setAuditDiscrepancyThresholdUsd] = useState<number>(2.0);
+  const [extraHoursRateMultiplier, setExtraHoursRateMultiplier] = useState<number>(1.0);
 
   // Brand Identity
   const [restaurantName, setRestaurantName] = useState('Neo Beirut');
@@ -68,7 +71,8 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
           'receipt_footer_text',
           'exchange_rate',
           'vat_rate',
-          'logo_url'
+          'logo_url',
+          'extra_hours_rate_multiplier'
         ]);
 
       if (appErr) {
@@ -110,6 +114,12 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
         ? parseFloat(settingsMap['vat_rate']) 
         : (rSettings.vat_rate !== undefined ? parseFloat(rSettings.vat_rate) : 11);
       const resolvedVatSub = rSettings.is_vat_subscribed !== undefined ? Boolean(rSettings.is_vat_subscribed) : true;
+      const resolvedExtraRate =
+        rSettings.extra_hours_rate_multiplier !== undefined && rSettings.extra_hours_rate_multiplier !== null
+          ? parseFloat(rSettings.extra_hours_rate_multiplier)
+          : settingsMap['extra_hours_rate_multiplier']
+          ? parseFloat(settingsMap['extra_hours_rate_multiplier'])
+          : 1.0;
 
       setCompanyLegalName(resolvedLegalName);
       setMofNumber(resolvedMof);
@@ -119,11 +129,25 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
       setExchangeRate(resolvedExchange || 89500);
       setVatRate(resolvedVat || 11);
       setIsVatSubscribed(resolvedVatSub);
+      setExtraHoursRateMultiplier(!Number.isNaN(resolvedExtraRate) && resolvedExtraRate > 0 ? resolvedExtraRate : 1.0);
 
       if (restoData?.name) setRestaurantName(restoData.name);
       if (settingsMap['logo_url']) setLogoUrl(settingsMap['logo_url']);
       else if (restoData?.logo_url) setLogoUrl(restoData.logo_url);
       if (restoData?.primary_color) setPrimaryColor(restoData.primary_color);
+
+      // 3. Fetch server-enforced shift closing audit discrepancy threshold (authenticated RPC)
+      if (currentRestaurantId) {
+        const adminTok = typeof window !== 'undefined' ? window.sessionStorage?.getItem('@flow_admin_audit_token') : null;
+        const { data: thresholdData } = await supabase.rpc('get_shift_closing_audit_threshold', {
+          p_auth_token: adminTok,
+          p_restaurant_id: currentRestaurantId,
+          p_concept_id: null
+        });
+        if (thresholdData != null && !Number.isNaN(Number(thresholdData))) {
+          setAuditDiscrepancyThresholdUsd(Number(thresholdData));
+        }
+      }
 
     } catch (err: any) {
       console.error('Error loading company settings:', err);
@@ -156,7 +180,8 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
         { setting_key: 'receipt_footer_text', setting_value: trimmedFooter, updated_at: new Date().toISOString() },
         { setting_key: 'exchange_rate', setting_value: exchangeRate.toString(), updated_at: new Date().toISOString() },
         { setting_key: 'vat_rate', setting_value: vatRate.toString(), updated_at: new Date().toISOString() },
-        { setting_key: 'logo_url', setting_value: logoUrl.trim(), updated_at: new Date().toISOString() }
+        { setting_key: 'logo_url', setting_value: logoUrl.trim(), updated_at: new Date().toISOString() },
+        { setting_key: 'extra_hours_rate_multiplier', setting_value: (Number(extraHoursRateMultiplier) || 1.0).toString(), updated_at: new Date().toISOString() }
       ];
 
       const { error: upsertErr } = await supabase
@@ -185,7 +210,8 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
           receipt_footer_text: trimmedFooter,
           exchange_rate: exchangeRate,
           vat_rate: vatRate,
-          is_vat_subscribed: isVatSubscribed
+          is_vat_subscribed: isVatSubscribed,
+          extra_hours_rate_multiplier: Number(extraHoursRateMultiplier) || 1.0
         };
 
         const updatePayload: any = {
@@ -202,6 +228,18 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
 
         if (restoErr) {
           console.warn('Update restaurants table warning:', restoErr);
+        }
+
+        // Save server-enforced shift closing audit threshold (admin/manager token-verified RPC)
+        const adminTok = typeof window !== 'undefined' ? window.sessionStorage?.getItem('@flow_admin_audit_token') : null;
+        const { error: threshErr } = await supabase.rpc('update_shift_closing_audit_threshold', {
+          p_auth_token: adminTok,
+          p_restaurant_id: currentRestaurantId,
+          p_threshold_usd: Number(auditDiscrepancyThresholdUsd) || 0,
+          p_concept_id: null
+        });
+        if (threshErr) {
+          console.warn('Update shift closing audit threshold warning:', threshErr);
         }
       }
 
@@ -491,6 +529,93 @@ export default function CompanySettingsScreen({ user, onUpdateUser }: CompanySet
                     </label>
                     <span className={`text-xs font-bold ${isVatSubscribed ? 'text-[#1e5c4f]' : 'text-slate-400'}`}>YES</span>
                   </div>
+                </div>
+
+                <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
+                    Shift Closing Audit Discrepancy Threshold ($ USD Equivalent)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={auditDiscrepancyThresholdUsd}
+                      onChange={(e) => setAuditDiscrepancyThresholdUsd(parseFloat(e.target.value) || 0)}
+                      className="w-full bg-slate-50 border border-slate-300 focus:border-[#1e5c4f] focus:ring-1 focus:ring-[#1e5c4f] rounded-xl px-3.5 py-2.5 text-slate-900 font-mono font-bold text-xs outline-none transition"
+                    />
+                    <span className="absolute right-3.5 top-2.5 text-xs text-slate-500 font-bold">
+                      USD
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Default: $2.00 USD. Shifts with an initial shortage or surplus strictly above this threshold permanently retain detailed reconciliation audit history.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 3b: Attendance & Extra Hours Rate */}
+          <div className="bg-white border border-slate-200 rounded-3xl p-6 space-y-5 shadow-sm">
+            <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
+              <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-700 border border-purple-200 flex items-center justify-center font-bold">
+                <Clock size={20} />
+              </div>
+              <div>
+                <h2 className="font-black text-base text-slate-900">
+                  Attendance & Extra Hours Rate
+                </h2>
+                <p className="text-xs text-slate-500 font-medium">
+                  Multiplier applied to Approved Extra Hours in Payroll Validation and Mobile App Expected Salary
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                {[
+                  { label: '1.0x (Straight Time)', value: 1.0 },
+                  { label: '1.25x', value: 1.25 },
+                  { label: '1.5x (Time & Half)', value: 1.5 },
+                  { label: '2.0x (Double)', value: 2.0 }
+                ].map((preset) => {
+                  const active = Math.abs(extraHoursRateMultiplier - preset.value) < 0.001;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => setExtraHoursRateMultiplier(preset.value)}
+                      className={`px-3 py-1.5 rounded-xl font-bold border transition cursor-pointer ${
+                        active
+                          ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
+                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:border-purple-400'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
+                    Custom Rate Multiplier (x Hourly Rate)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0.5"
+                    max="5"
+                    value={extraHoursRateMultiplier}
+                    onChange={(e) => setExtraHoursRateMultiplier(parseFloat(e.target.value) || 1.0)}
+                    className="w-full bg-slate-50 border border-slate-300 focus:border-purple-600 focus:ring-1 focus:ring-purple-600 rounded-xl px-3.5 py-2.5 text-slate-900 font-bold text-xs outline-none transition"
+                  />
+                </div>
+                <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-[11px] text-purple-900 font-medium">
+                  Example: At <strong>{extraHoursRateMultiplier}x</strong>, an employee earning <strong>$10.00/hr</strong> receives{' '}
+                  <strong>${(10 * (Number(extraHoursRateMultiplier) || 1)).toFixed(2)}/hr</strong> for each approved extra hour.
                 </div>
               </div>
             </div>
