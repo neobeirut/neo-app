@@ -11,9 +11,15 @@ import {
   ExternalLink,
   RefreshCw,
   Settings,
-  X
+  X,
+  Send
 } from 'lucide-react';
 import { api } from '../api/client';
+import {
+  findLinkedPosOrder,
+  syncClientOrderToPos,
+  type LinkedPosOrderSummary
+} from '../services/clientOrderPosSyncService';
 import './DashboardScreen.css';
 
 const STANDARD_TASKS = [
@@ -183,6 +189,8 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
   const [isVatInclusive, setIsVatInclusive] = useState<boolean>(false);
   const isHistoricalOrderRef = useRef<boolean>(false);
   const itemsModifiedByUserRef = useRef<boolean>(false);
+  const [linkedPosOrder, setLinkedPosOrder] = useState<LinkedPosOrderSummary | null>(null);
+  const [syncingPos, setSyncingPos] = useState<boolean>(false);
 
   useEffect(() => {
     loadSystemUsers();
@@ -344,6 +352,14 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
         setAttachments(fetchedAttachments || []);
         isHistoricalOrderRef.current = true;
         itemsModifiedByUserRef.current = false;
+
+        try {
+          const activeRid = user?.restaurant_id || user?.restaurants?.id || null;
+          const linked = await findLinkedPosOrder(order.id, (order as any).pos_order_id, activeRid);
+          setLinkedPosOrder(linked);
+        } catch (syncLookupErr) {
+          console.warn('Could not look up linked POS order:', syncLookupErr);
+        }
       } else {
         alert('Failed to load order: ' + res.error);
         navigate('/client-orders');
@@ -557,8 +573,8 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
     setAttachments(attachments.filter(att => att.id !== attId));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const persistOrder = async (options?: { forceApproveAndSync?: boolean }) => {
+    const forceApproveAndSync = Boolean(options?.forceApproveAndSync);
 
     if (!clientForm.name || !clientForm.phone) {
       alert('Please fill out client Name and Phone number.');
@@ -577,7 +593,13 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
       return;
     }
 
+    const effectiveStatus =
+      forceApproveAndSync && ['Inquiry', 'Quotation Sent', ''].includes(String(orderForm.status || ''))
+        ? 'Confirmed'
+        : orderForm.status;
+
     setSubmitting(true);
+    if (forceApproveAndSync) setSyncingPos(true);
     try {
       // 1. Save / Upsert Client first
       let clientId = clientForm.id;
@@ -599,6 +621,7 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
       if (!clientRes.success || !clientRes.data) {
         alert('Failed to save client registry: ' + clientRes.error);
         setSubmitting(false);
+        setSyncingPos(false);
         return;
       }
 
@@ -612,7 +635,7 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
         branch: orderForm.branch,
         salesperson: orderForm.salesperson,
         category: orderForm.category,
-        status: orderForm.status,
+        status: effectiveStatus,
         notes: orderForm.notes || null,
         subtotal: orderForm.subtotal,
         discount: orderForm.discount,
@@ -660,17 +683,72 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
       }));
 
       const orderRes = await api.saveClientOrder(finalOrderPayload, sanitizedItems, sanitizedTasks, sanitizedAttachments);
-      if (orderRes.success) {
-        alert('Client order saved successfully!');
-        navigate('/client-orders');
-      } else {
+      if (!orderRes.success) {
         alert('Failed to save order: ' + orderRes.error);
+        setSubmitting(false);
+        setSyncingPos(false);
+        return;
       }
 
+      if (effectiveStatus !== orderForm.status) {
+        setOrderForm(prev => ({ ...prev, status: effectiveStatus }));
+      }
+
+      // 3. Auto-sync to POS Scheduled Order when Confirmed, explicitly triggered, or updating an existing unpaid POS link
+      const shouldSyncToPos =
+        effectiveStatus !== 'Cancelled' &&
+        (forceApproveAndSync ||
+          effectiveStatus === 'Confirmed' ||
+          Boolean(linkedPosOrder && !linkedPosOrder.isPaid));
+
+      if (shouldSyncToPos) {
+        setSyncingPos(true);
+        const activeRid = user?.restaurant_id || user?.restaurants?.id || null;
+        const syncRes = await syncClientOrderToPos({
+          order: {
+            ...finalOrderPayload,
+            pos_order_id: linkedPosOrder?.id ?? null
+          },
+          client: {
+            id: clientId,
+            ...clientPayload
+          },
+          items: sanitizedItems,
+          currentUserName: user.name,
+          restaurantId: activeRid
+        });
+
+        if (syncRes.success && syncRes.posOrderId) {
+          const updatedLink = await findLinkedPosOrder(finalOrderPayload.id, syncRes.posOrderId, activeRid);
+          if (updatedLink) setLinkedPosOrder(updatedLink);
+
+          const verb = syncRes.action === 'updated' ? 'updated in' : 'sent to';
+          const createdNote =
+            syncRes.createdProducts && syncRes.createdProducts.length > 0
+              ? `\n\nCreated ${syncRes.createdProducts.length} new POS item(s) in "Catering" category:\n• ${syncRes.createdProducts.join('\n• ')}`
+              : '';
+          alert(`Client order saved & ${verb} POS Scheduled Order #${syncRes.posOrderId}!${createdNote}`);
+          navigate('/client-orders');
+        } else if (syncRes.alreadyPaid) {
+          alert(`Client order saved.\n\nNote: ${syncRes.error}`);
+          navigate('/client-orders');
+        } else {
+          alert(`Client order saved, but POS sync failed:\n${syncRes.error || 'Unknown error'}`);
+        }
+      } else {
+        alert('Client order saved successfully!');
+        navigate('/client-orders');
+      }
     } catch (err: any) {
       alert('Error during submission: ' + err.message);
     }
     setSubmitting(false);
+    setSyncingPos(false);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await persistOrder({ forceApproveAndSync: false });
   };
 
   const handleSendWhatsApp = async () => {
@@ -726,9 +804,26 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
       {/* Header Bar */}
       <div className="dashboard-title-row">
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <Link to="/client-orders" style={{ color: 'var(--text-muted)' }}><ArrowLeft size={20} /></Link>
             <h1>{isEdit ? `Edit Order ${orderForm.id}` : 'Create Client Order'}</h1>
+            {linkedPosOrder && (
+              <span
+                style={{
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  padding: '4px 10px',
+                  borderRadius: '999px',
+                  backgroundColor: linkedPosOrder.isPaid ? '#fef3c7' : '#dcfce7',
+                  color: linkedPosOrder.isPaid ? '#92400e' : '#166534',
+                  border: `1px solid ${linkedPosOrder.isPaid ? '#fcd34d' : '#86efac'}`
+                }}
+              >
+                {linkedPosOrder.isPaid
+                  ? `✓ POS Order #${linkedPosOrder.id} (${linkedPosOrder.status} — Locked)`
+                  : `✓ Linked to POS Scheduled Order #${linkedPosOrder.id} (${linkedPosOrder.status})`}
+              </span>
+            )}
           </div>
           <p style={{ color: 'var(--text-muted)', fontSize: '14px', marginTop: '4px' }}>
             Input details for walk-in or phone inquires, calculate totals, specify catering requirements, upload files, and check off follow-up tasks.
@@ -1552,6 +1647,45 @@ export default function ClientOrderFormScreen({ user, permissions, onUpdateUser 
             style={{ width: 'auto', backgroundColor: 'white', color: 'var(--text-main)', border: '1px solid var(--border)', padding: '10px 24px' }}
           >
             Cancel
+          </button>
+
+          <button
+            type="button"
+            disabled={submitting || syncingPos || Boolean(linkedPosOrder?.isPaid) || orderForm.status === 'Cancelled'}
+            onClick={() => persistOrder({ forceApproveAndSync: true })}
+            className="auth-btn"
+            style={{
+              width: 'auto',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '10px 22px',
+              backgroundColor: linkedPosOrder?.isPaid ? '#cbd5e1' : '#0f766e',
+              color: linkedPosOrder?.isPaid ? '#475569' : '#ffffff',
+              border: 'none',
+              cursor: linkedPosOrder?.isPaid ? 'not-allowed' : 'pointer'
+            }}
+            title={
+              linkedPosOrder?.isPaid
+                ? `POS Order #${linkedPosOrder.id} is already paid and locked.`
+                : 'Approves the quotation (sets status to Confirmed), creates any missing catering items in POS under Catering, and pushes/updates the POS Scheduled Order.'
+            }
+          >
+            {syncingPos ? (
+              <>
+                <RefreshCw className="spin" size={16} /> Syncing to POS...
+              </>
+            ) : linkedPosOrder?.isPaid ? (
+              <>POS Order #{linkedPosOrder.id} Paid</>
+            ) : linkedPosOrder ? (
+              <>
+                <Send size={16} /> Sync Updates to POS (#{linkedPosOrder.id})
+              </>
+            ) : (
+              <>
+                <Send size={16} /> Approve &amp; Send to POS
+              </>
+            )}
           </button>
           
           <button 
