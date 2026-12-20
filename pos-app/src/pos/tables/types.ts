@@ -19,6 +19,65 @@ export interface FloorArea {
   active: boolean;
 }
 
+export type ReservationStatus =
+  | 'Pending'
+  | 'Confirmed'
+  | 'Seated'
+  | 'Completed'
+  | 'Waiting List'
+  | 'Cancelled'
+  | 'No-Show'
+  | 'Deleted';
+
+export type ReservationSource = 'pos' | 'app' | 'admin' | 'whatsapp';
+
+export interface ReservationClient {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string | null;
+  notes?: string | null;
+  restaurant_id?: string | null;
+}
+
+export interface PosReservation {
+  id: string;
+  restaurant_id?: string | null;
+  client_id?: string | null;
+  clients?: ReservationClient | null;
+  branch: string;
+  branch_id?: string | null;
+  reservation_date: string; // YYYY-MM-DD
+  reservation_time: string; // HH:mm or HH:mm:ss
+  area: string;
+  guest_count: number;
+  table_count: number;
+  is_smoking: boolean;
+  baby_chairs: number;
+  is_birthday: boolean;
+  comments?: string | null;
+  status: ReservationStatus;
+  cancel_reason?: string | null;
+  confirmation_call: boolean;
+  is_deleted?: boolean | null;
+  // Optional POS-linking columns (added in 16_add_pos_reservation_columns.sql)
+  assigned_table_id?: string | null;
+  assigned_table_code?: string | null;
+  session_id?: string | null;
+  source?: ReservationSource | string | null;
+  created_by_staff_name?: string | null;
+  seated_at?: string | null;
+  seated_by?: string | null;
+  created_at?: string | null;
+}
+
+export interface BranchCapacity {
+  id?: string;
+  name: string;
+  total_tables: number;
+  total_chairs: number;
+}
+
 export interface PosTable {
   id: string;
   branch_id: string;
@@ -47,6 +106,8 @@ export interface PosTable {
   is_primary?: boolean;
   merged_table_codes?: string[];
   kitchen_readiness?: string | null;
+  // Upcoming assigned reservation within the 90-minute lead window
+  upcoming_reservation?: PosReservation | null;
 }
 
 export interface TableSessionTableLink {

@@ -12,6 +12,7 @@ interface TableCardProps {
 export const TableCard: React.FC<TableCardProps> = ({ table, isSelected = false, onClick }) => {
   const { primaryColor } = useRestaurantTheme();
   const isAvailable = table.status === 'available';
+  const isReserved = table.status === 'reserved';
   const isOpenNoProduct = table.status === 'open';
   const isBillRequested = table.status === 'bill_requested';
   const isOccupied = table.status === 'occupied' || isBillRequested;
@@ -26,18 +27,20 @@ export const TableCard: React.FC<TableCardProps> = ({ table, isSelected = false,
       data-table-code={table.table_code}
       onClick={onClick}
       style={{
-        backgroundColor: isSelected ? '#E9F4ED' : '#FFFFFF',
+        backgroundColor: isSelected ? '#E9F4ED' : isBillRequested ? '#F0F9FF' : isReserved ? '#FFFBEB' : '#FFFFFF',
         borderColor: isSelected ? primaryColor : undefined
       }}
       className={`relative flex flex-col justify-between p-3.5 border transition-all cursor-pointer select-none shadow-sm hover:shadow-md active:scale-95 ${shapeClass} ${
         isSelected
           ? 'ring-4 shadow-md scale-[1.03] z-10'
+          : isReserved
+          ? 'border-amber-400 ring-2 ring-amber-300/60 hover:border-amber-500'
           : isOpenNoProduct
           ? 'border-sky-300 hover:border-sky-400'
           : isAvailable
           ? 'border-[#E0E3DF] hover:border-emerald-500/60'
           : isBillRequested
-          ? 'bg-amber-50 border-amber-400 ring-2 ring-amber-400 animate-pulse'
+          ? 'bg-sky-50/80 border-sky-400 ring-2 ring-sky-400/50'
           : 'border-rose-300 hover:border-rose-400'
       }`}
     >
@@ -62,7 +65,20 @@ export const TableCard: React.FC<TableCardProps> = ({ table, isSelected = false,
 
       {/* Middle: Status details */}
       <div className="my-auto py-1">
-        {isOpenNoProduct ? (
+        {isReserved ? (
+          <div className="text-center space-y-0.5">
+            <span className="text-xs sm:text-sm font-black text-amber-800 uppercase tracking-wider block">
+              Reserved
+            </span>
+            <span className="text-xs font-black text-slate-900 truncate block">
+              {table.upcoming_reservation?.clients?.name || 'Guest'}
+            </span>
+            <span className="text-[11px] font-bold text-amber-700 block">
+              {String(table.upcoming_reservation?.reservation_time || '').substring(0, 5)} •{' '}
+              {table.upcoming_reservation?.guest_count || table.capacity}p
+            </span>
+          </div>
+        ) : isOpenNoProduct ? (
           <div className="text-center">
             <span className="text-sm font-black text-sky-700 uppercase tracking-wider block">
               Open
@@ -100,7 +116,16 @@ export const TableCard: React.FC<TableCardProps> = ({ table, isSelected = false,
 
       {/* Bottom: Timer or Status indicator */}
       <div className="flex items-center justify-between text-xs pt-1.5 border-t border-[#E0E3DF]">
-        {isOpenNoProduct ? (
+        {isReserved ? (
+          <>
+            <span className="text-amber-800 font-bold text-[11px] truncate">
+              {String(table.upcoming_reservation?.reservation_time || '').substring(0, 5)}
+            </span>
+            <span className="font-black uppercase px-2 py-0.5 rounded text-[10px] bg-amber-500 text-white">
+              BOOKED
+            </span>
+          </>
+        ) : isOpenNoProduct ? (
           <>
             <span className="text-[#5E6964] flex items-center gap-1 truncate max-w-[60%] font-semibold">
               <Clock className="w-3.5 h-3.5 text-sky-600 flex-shrink-0" />
@@ -122,7 +147,7 @@ export const TableCard: React.FC<TableCardProps> = ({ table, isSelected = false,
 
             <span className={`font-black uppercase px-2 py-0.5 rounded text-[10px] ${
               isBillRequested
-                ? 'bg-amber-500 text-slate-950 font-black animate-bounce'
+                ? 'bg-sky-500 text-white font-black'
                 : 'bg-rose-50 text-rose-700 border border-rose-200'
             }`}>
               {isBillRequested ? 'BILL' : 'OPEN'}

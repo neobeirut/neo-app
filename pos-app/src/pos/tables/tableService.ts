@@ -959,6 +959,11 @@ export async function closeTableSession(
 
     if (error) throw error;
 
+    // Best-effort: mark any Seated reservation linked to this session as Completed
+    import('./reservationService')
+      .then(m => m.completeReservationsForSession(sessionId))
+      .catch(() => {});
+
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };

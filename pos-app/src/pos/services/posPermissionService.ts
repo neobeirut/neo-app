@@ -17,6 +17,12 @@ export type PosPermissionKey =
   | 'settle_table'
   | 'close_table'
   | 'reopen_table'
+  | 'view_reservations'
+  | 'create_reservation'
+  | 'manage_reservations'
+  | 'seat_reservation'
+  | 'cancel_reservation'
+  | 'override_reservation_capacity'
   // B. Order Management
   | 'create_order'
   | 'add_items'
@@ -85,6 +91,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<PosRoleName, Record<PosPermissionK
     settle_table: false,
     close_table: false,
     reopen_table: false,
+    view_reservations: true,
+    create_reservation: false,
+    manage_reservations: false,
+    seat_reservation: true,
+    cancel_reservation: false,
+    override_reservation_capacity: false,
 
     create_order: true,
     add_items: true,
@@ -142,6 +154,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<PosRoleName, Record<PosPermissionK
     settle_table: false,
     close_table: false,
     reopen_table: false,
+    view_reservations: true,
+    create_reservation: false,
+    manage_reservations: false,
+    seat_reservation: false,
+    cancel_reservation: false,
+    override_reservation_capacity: false,
 
     create_order: false,
     add_items: false,
@@ -199,6 +217,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<PosRoleName, Record<PosPermissionK
     settle_table: true,
     close_table: true,
     reopen_table: false,
+    view_reservations: true,
+    create_reservation: true,
+    manage_reservations: true,
+    seat_reservation: true,
+    cancel_reservation: false,
+    override_reservation_capacity: false,
 
     create_order: true,
     add_items: true,
@@ -256,6 +280,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<PosRoleName, Record<PosPermissionK
     settle_table: true,
     close_table: true,
     reopen_table: false,
+    view_reservations: true,
+    create_reservation: true,
+    manage_reservations: true,
+    seat_reservation: true,
+    cancel_reservation: true,
+    override_reservation_capacity: true,
 
     create_order: true,
     add_items: true,
@@ -313,6 +343,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<PosRoleName, Record<PosPermissionK
     settle_table: true,
     close_table: true,
     reopen_table: true,
+    view_reservations: true,
+    create_reservation: true,
+    manage_reservations: true,
+    seat_reservation: true,
+    cancel_reservation: true,
+    override_reservation_capacity: true,
 
     create_order: true,
     add_items: true,
@@ -370,6 +406,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<PosRoleName, Record<PosPermissionK
     settle_table: true,
     close_table: true,
     reopen_table: true,
+    view_reservations: true,
+    create_reservation: true,
+    manage_reservations: true,
+    seat_reservation: true,
+    cancel_reservation: true,
+    override_reservation_capacity: true,
 
     create_order: true,
     add_items: true,
@@ -429,8 +471,11 @@ export function normalizePosRole(roleStr?: string | null): PosRoleName {
 let cachedRoleTemplates: Partial<Record<PosRoleName, Record<PosPermissionKey, boolean>>> | null = null;
 let cachedRestaurantId: string | null = null;
 
-export async function fetchPosRoleTemplates(restaurantId: string): Promise<Record<PosRoleName, Record<PosPermissionKey, boolean>>> {
-  if (cachedRoleTemplates && cachedRestaurantId === restaurantId) {
+export async function fetchPosRoleTemplates(
+  restaurantId: string,
+  forceRefresh: boolean = false
+): Promise<Record<PosRoleName, Record<PosPermissionKey, boolean>>> {
+  if (!forceRefresh && cachedRoleTemplates && cachedRestaurantId === restaurantId) {
     return { ...DEFAULT_ROLE_PERMISSIONS, ...cachedRoleTemplates };
   }
 
@@ -590,9 +635,12 @@ export function hasPosPermission(
     return false;
   }
 
-  // 1. Employee-specific override
-  const overrides: Partial<Record<PosPermissionKey, PermissionOverrideState>> =
-    user.pos_overrides || user.permissions?.pos_overrides || {};
+  // 1. Employee-specific override (merge across all places overrides may be stored)
+  const overrides: Partial<Record<PosPermissionKey, PermissionOverrideState>> = {
+    ...(user.admin_permissions?.pos_overrides || {}),
+    ...(user.permissions?.pos_overrides || {}),
+    ...(user.pos_overrides || {}),
+  };
 
   const override = overrides[permissionKey];
   if (override === 'allow') return true;

@@ -571,6 +571,7 @@ export default function ReservationsScreen({ user }: { user: any }) {
               <option value="Confirmed">Confirmed</option>
               <option value="Waiting List">Waiting List</option>
               <option value="Seated">Seated</option>
+              <option value="Completed">Completed</option>
               <option value="Cancelled">Cancelled</option>
               <option value="No-Show">No-Show</option>
               <option value="Deleted">🗑️ Deleted Records (Verification)</option>
@@ -648,14 +649,47 @@ export default function ReservationsScreen({ user }: { user: any }) {
                       </td>
                       <td style={tableCellStyle}>
                         <div style={{ display: 'flex', flexDirection: 'column' }}>
-                          <span style={{ fontWeight: 700 }}>{clientName}</span>
+                          <span style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <span>{clientName}</span>
+                            {res.source && (
+                              <span style={{
+                                fontSize: '10px',
+                                fontWeight: 800,
+                                textTransform: 'uppercase',
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                backgroundColor: res.source === 'pos' ? '#ecfdf5' : '#f1f5f9',
+                                color: res.source === 'pos' ? '#047857' : '#475569',
+                                border: '1px solid ' + (res.source === 'pos' ? '#a7f3d0' : '#cbd5e1')
+                              }}>
+                                {res.source}
+                              </span>
+                            )}
+                          </span>
                           <span style={{ fontSize: '12px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
                             <Phone size={12} /> {clientPhone}
                           </span>
                         </div>
                       </td>
                       <td style={{ ...tableCellStyle, fontWeight: 700 }}>{res.guest_count || 1} Pax</td>
-                      <td style={tableCellStyle}>{res.table_count || 1} Tbl(s)</td>
+                      <td style={tableCellStyle}>
+                        <div>{res.table_count || 1} Tbl(s)</div>
+                        {res.assigned_table_code && (
+                          <span style={{
+                            display: 'inline-block',
+                            marginTop: '3px',
+                            padding: '1px 6px',
+                            borderRadius: '4px',
+                            fontSize: '11px',
+                            fontWeight: 700,
+                            backgroundColor: '#fef3c7',
+                            color: '#92400e',
+                            border: '1px solid #fcd34d'
+                          }}>
+                            Table {res.assigned_table_code}
+                          </span>
+                        )}
+                      </td>
                       <td style={tableCellStyle}>
                         <span style={{
                           padding: '4px 8px',
@@ -728,6 +762,7 @@ export default function ReservationsScreen({ user }: { user: any }) {
                             <option value="Pending">Pending</option>
                             <option value="Confirmed">Confirmed</option>
                             <option value="Seated">Seated</option>
+                            <option value="Completed">Completed</option>
                             <option value="Waiting List">Waiting List</option>
                             <option value="Cancelled">Cancelled</option>
                             <option value="No-Show">No-Show</option>

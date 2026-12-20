@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import type { FloorArea, PosTable, OrderCheck } from './types';
+import type { BranchCapacity, FloorArea, PosReservation, PosTable, OrderCheck } from './types';
 import { 
   loadFloorState, 
   getCachedFloorState,
@@ -15,16 +15,29 @@ import {
   getOrCreateTableAndSession, 
   type PendingTableSync 
 } from './tableService';
+import {
+  RESERVATION_LEAD_WINDOW_MINUTES,
+  countUpcomingReservations,
+  formatReservationTime,
+  getActiveReservedTablesMap,
+  getBranchCapacity,
+  getLocalDateString,
+  loadBranchReservations,
+  seatReservation
+} from './reservationService';
 import { FloorPlan } from './FloorPlan';
 import { FloorPlanEditor } from './FloorPlanEditor';
 import { TableKeypadPanel } from './TableKeypadPanel';
 import { SplitBillModal } from './SplitBillModal';
+import { ReservationsPanel } from './ReservationsPanel';
+import { ReservationModal } from './ReservationModal';
 import { PaymentModal } from '../payments';
 import { WaiterHandoverModal } from '../components/WaiterHandoverModal';
 import { useOrders } from '../orders/useOrders';
 import { isTableOrderOpen } from '../orders/orderStore';
 import { OrderCard } from '../orders/OrderCard';
 import type { FlowPosOrder } from '../orders/orderAdapter';
+import { supabase } from '../../api/supabase';
 import { 
   RefreshCw, 
   MapPin, 
@@ -36,7 +49,8 @@ import {
   DollarSign, 
   CheckCircle2, 
   AlertCircle,
-  ArrowRightLeft
+  ArrowRightLeft,
+  Calendar
 } from 'lucide-react';
 
 interface TablesScreenProps {
@@ -69,6 +83,12 @@ interface TablesScreenProps {
   onOpenTablesCountChange?: (count: number) => void;
   onFloorTablesLoaded?: (tables: PosTable[]) => void;
   onOpenWaiterHandover?: () => void;
+  canViewReservations?: boolean;
+  canCreateReservation?: boolean;
+  canManageReservations?: boolean;
+  canSeatReservation?: boolean;
+  canCancelReservation?: boolean;
+  canOverrideReservationCapacity?: boolean;
 }
 
 export const TablesScreen: React.FC<TablesScreenProps> = ({
@@ -90,7 +110,13 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
   onOpenShift,
   onOpenTablesCountChange,
   onFloorTablesLoaded,
-  onOpenWaiterHandover
+  onOpenWaiterHandover,
+  canViewReservations = true,
+  canCreateReservation = true,
+  canManageReservations = true,
+  canSeatReservation = true,
+  canCancelReservation = true,
+  canOverrideReservationCapacity = true
 }) => {
   const [isInternalHandoverOpen, setIsInternalHandoverOpen] = useState(false);
   const shiftOpen = typeof isShiftOpen === 'boolean' ? isShiftOpen : Boolean(activeShift);
@@ -99,11 +125,26 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
   const [tables, setTables] = useState<PosTable[]>(initialTables.length > 0 ? initialTables : (cached?.tables || []));
   const [activeAreaId, setActiveAreaId] = useState<string | null>(cached?.areas?.[0]?.id || null);
   const [viewMode, setViewMode] = useState<'grid' | 'canvas'>('canvas');
-  const [mainTab, setMainTab] = useState<'open_tables' | 'floor_plan'>('open_tables');
+  const [mainTab, setMainTab] = useState<'open_tables' | 'floor_plan' | 'reservations'>('open_tables');
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [loading, setLoading] = useState(initialTables.length === 0 && (!cached?.tables || cached.tables.length === 0));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
+
+  // Reservations state (shared with App & Admin via Supabase)
+  const [reservationDate, setReservationDate] = useState<string>(() => getLocalDateString());
+  const [reservations, setReservations] = useState<PosReservation[]>([]);
+  const [todayReservations, setTodayReservations] = useState<PosReservation[]>([]);
+  const [reservationsLoading, setReservationsLoading] = useState<boolean>(false);
+  const [branchCapacity, setBranchCapacity] = useState<BranchCapacity>({
+    name: branchName,
+    total_tables: 0,
+    total_chairs: 0
+  });
+  const [showReservationModal, setShowReservationModal] = useState<boolean>(false);
+  const [editingReservation, setEditingReservation] = useState<PosReservation | null>(null);
+  const [reservedTablePrompt, setReservedTablePrompt] = useState<PosTable | null>(null);
+  const [seatingReservedTable, setSeatingReservedTable] = useState<boolean>(false);
 
   // Table Reconciliation State (Rule 11)
   const [pendingSyncs, setPendingSyncs] = useState<PendingTableSync[]>([]);
@@ -176,11 +217,88 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
     }
   }, [branchId, activeAreaId, onFloorTablesLoaded]);
 
+  const fetchReservations = useCallback(async () => {
+    if (!branchName && !branchId) return;
+    setReservationsLoading(true);
+    try {
+      const todayStr = getLocalDateString();
+      const [cap, selectedRes, todayRes] = await Promise.all([
+        getBranchCapacity(restaurantId, branchName, branchId),
+        loadBranchReservations({ restaurantId, branchName, branchId, date: reservationDate }),
+        reservationDate === todayStr
+          ? Promise.resolve(null)
+          : loadBranchReservations({ restaurantId, branchName, branchId, date: todayStr })
+      ]);
+      setBranchCapacity(cap);
+      if (selectedRes.success) {
+        setReservations(selectedRes.data);
+        if (reservationDate === todayStr) {
+          setTodayReservations(selectedRes.data);
+        }
+      }
+      if (todayRes && todayRes.success) {
+        setTodayReservations(todayRes.data);
+      }
+    } catch (err) {
+      console.warn('Could not load POS reservations:', err);
+    } finally {
+      setReservationsLoading(false);
+    }
+  }, [restaurantId, branchName, branchId, reservationDate]);
+
+  useEffect(() => {
+    fetchReservations();
+    const resInterval = setInterval(fetchReservations, 30000);
+    return () => clearInterval(resInterval);
+  }, [fetchReservations]);
+
   useEffect(() => {
     fetchState();
     const interval = setInterval(fetchState, 8000); // 8s live polling with concurrency lock
-    return () => clearInterval(interval);
-  }, [fetchState]);
+
+    // Cross-device realtime sync for table sessions, orders & reservations
+    let rtTimer: ReturnType<typeof setTimeout> | null = null;
+    let resRtTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleFloorRefresh = () => {
+      if (rtTimer) clearTimeout(rtTimer);
+      rtTimer = setTimeout(() => {
+        fetchState();
+      }, 350);
+    };
+    const scheduleResRefresh = () => {
+      if (resRtTimer) clearTimeout(resRtTimer);
+      resRtTimer = setTimeout(() => {
+        fetchReservations();
+      }, 350);
+    };
+
+    const channelName = `pos_floor_rt_${branchId || 'all'}_${Math.random().toString(36).slice(2, 7)}`;
+    const channel = supabase
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pos_table_sessions' },
+        scheduleFloorRefresh
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pos_orders' },
+        scheduleFloorRefresh
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'reservations' },
+        scheduleResRefresh
+      )
+      .subscribe();
+
+    return () => {
+      clearInterval(interval);
+      if (rtTimer) clearTimeout(rtTimer);
+      if (resRtTimer) clearTimeout(resRtTimer);
+      supabase.removeChannel(channel);
+    };
+  }, [fetchState, fetchReservations, branchId]);
 
   // Listen to instant table settlement events across all POS components
   useEffect(() => {
@@ -239,11 +357,31 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
       refreshOrders();
     };
 
+    const handleBillPrinted = (e: any) => {
+      const { orderId, sessionId, tableCode } = e.detail || {};
+      const normTarget = tableCode ? String(tableCode).trim().toUpperCase().replace(/^(TABLE\s*|T)/i, '') : '';
+      setTables(prev => prev.map(t => {
+        const normCode = (t.table_code || '').trim().toUpperCase().replace(/^(TABLE\s*|T)/i, '');
+        const matches =
+          (orderId && Number(t.commerce_order_id) === Number(orderId)) ||
+          (sessionId && t.current_session_id === sessionId) ||
+          (normTarget && normCode === normTarget);
+        if (matches && t.status !== 'available') {
+          return { ...t, status: 'bill_requested' as const };
+        }
+        return t;
+      }));
+      fetchState();
+      refreshOrders();
+    };
+
     window.addEventListener('flow:table_settled', handleTableSettled);
+    window.addEventListener('flow:bill_printed', handleBillPrinted);
     window.addEventListener('flow:order_created', handleOrderCreatedOrUpdated);
     window.addEventListener('flow:table_transferred', handleOrderCreatedOrUpdated);
     return () => {
       window.removeEventListener('flow:table_settled', handleTableSettled);
+      window.removeEventListener('flow:bill_printed', handleBillPrinted);
       window.removeEventListener('flow:order_created', handleOrderCreatedOrUpdated);
       window.removeEventListener('flow:table_transferred', handleOrderCreatedOrUpdated);
     };
@@ -521,9 +659,40 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
     }
   }, [initialTableCode, tables]);
 
+  // Overlay 90-minute reserved state onto available floor tables
+  const tablesWithReservations = useMemo(() => {
+    const { byTableId, byTableCode } = getActiveReservedTablesMap(
+      todayReservations,
+      new Date(),
+      RESERVATION_LEAD_WINDOW_MINUTES
+    );
+    return tables.map(t => {
+      if (t.status !== 'available') return t;
+      const match =
+        byTableId.get(t.id) ||
+        byTableCode.get((t.table_code || '').trim().toUpperCase()) ||
+        null;
+      if (!match) return t;
+      return {
+        ...t,
+        status: 'reserved' as const,
+        upcoming_reservation: match
+      };
+    });
+  }, [tables, todayReservations]);
+
+  const upcomingReservationsCount = useMemo(
+    () => countUpcomingReservations(todayReservations, new Date(), RESERVATION_LEAD_WINDOW_MINUTES),
+    [todayReservations]
+  );
+
   // When a table is clicked on the Floor Map
   const handleTableClick = (table: PosTable) => {
     setSelectedTableId(table.id);
+    if (table.status === 'reserved' && table.upcoming_reservation) {
+      setReservedTablePrompt(table);
+      return;
+    }
     if (!shiftOpen) return;
     if (table.status === 'occupied' || table.status === 'bill_requested' || table.status === 'open') {
       if (onOpenOrderInCart) {
@@ -544,11 +713,11 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
   };
 
   const filteredTables = activeAreaId 
-    ? tables.filter(t => t.floor_area_id === activeAreaId)
-    : tables;
+    ? tablesWithReservations.filter(t => t.floor_area_id === activeAreaId)
+    : tablesWithReservations;
 
   // Operational metrics summary based on current view/area
-  const activeMetricsTables = mainTab === 'floor_plan' && activeAreaId ? filteredTables : tables;
+  const activeMetricsTables = mainTab === 'floor_plan' && activeAreaId ? filteredTables : tablesWithReservations;
   const availableCount = activeMetricsTables.filter(t => t.status === 'available').length;
   const openCount = activeMetricsTables.filter(t => t.status === 'open').length;
 
@@ -585,6 +754,76 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
           )}
         </div>
       )}
+
+      {/* TABLES SUB-NAVIGATION BAR: ACTIVE TABLES | FLOOR PLAN | RESERVATIONS */}
+      <div className="px-3 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2 flex-shrink-0">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMainTab('open_tables')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer ${
+              mainTab === 'open_tables'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+            }`}
+          >
+            <span>🪑 Active Tables</span>
+            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+              mainTab === 'open_tables' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'
+            }`}>
+              {displayOpenTables.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMainTab('floor_plan')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer ${
+              mainTab === 'floor_plan'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+            }`}
+          >
+            <MapIcon className="w-3.5 h-3.5" />
+            <span>Floor Plan</span>
+          </button>
+
+          {canViewReservations && (
+            <button
+              type="button"
+              onClick={() => setMainTab('reservations')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer ${
+                mainTab === 'reservations'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>Reservations</span>
+              {upcomingReservationsCount > 0 && (
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                  mainTab === 'reservations'
+                    ? 'bg-white/25 text-white'
+                    : 'bg-amber-500 text-white'
+                }`}>
+                  {upcomingReservationsCount}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+
+        {mainTab === 'floor_plan' && isTableAdmin && (
+          <button
+            type="button"
+            onClick={() => setIsEditorOpen(true)}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-black flex items-center gap-1.5 transition cursor-pointer"
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span>Edit Layout</span>
+          </button>
+        )}
+      </div>
 
       {/* DEDICATED PROMINENT FLOOR AREAS BAR (Displayed when in Floor Plan mode) */}
       {mainTab === 'floor_plan' && areas.length > 0 && (
@@ -660,7 +899,57 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
             </div>
           )}
 
-          {mainTab === 'floor_plan' ? (
+          {mainTab === 'reservations' ? (
+            <ReservationsPanel
+              reservations={reservations}
+              loading={reservationsLoading}
+              selectedDate={reservationDate}
+              onDateChange={setReservationDate}
+              onRefresh={fetchReservations}
+              branchCapacity={branchCapacity}
+              branchId={branchId}
+              branchName={branchName}
+              restaurantId={restaurantId}
+              externalBranchId={externalBranchId}
+              cashierName={cashierName}
+              shiftOpen={shiftOpen}
+              onOpenShift={onOpenShift}
+              areas={areas}
+              tables={tablesWithReservations}
+              onAddNew={() => {
+                setEditingReservation(null);
+                setShowReservationModal(true);
+              }}
+              onEdit={res => {
+                setEditingReservation(res);
+                setShowReservationModal(true);
+              }}
+              onReservationMutated={() => {
+                fetchReservations();
+                fetchState();
+              }}
+              onSeated={seated => {
+                fetchReservations();
+                fetchState();
+                refreshOrders();
+                if (onOpenOrderInCart) {
+                  onOpenOrderInCart(
+                    seated.orderId,
+                    seated.tableCode,
+                    seated.sessionId,
+                    seated.guestCount,
+                    seated.waiterName,
+                    seated.tableId,
+                    true
+                  );
+                }
+              }}
+              canCreate={canCreateReservation}
+              canManage={canManageReservations}
+              canSeat={canSeatReservation}
+              canCancel={canCancelReservation}
+            />
+          ) : mainTab === 'floor_plan' ? (
             <div className="flex-1 overflow-y-auto p-2 sm:p-3">
               <FloorPlan
                 tables={filteredTables}
@@ -720,16 +1009,24 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
                 <div className="grid gap-2 max-w-7xl mx-auto" style={{gridTemplateColumns:'repeat(auto-fill,minmax(130px,1fr))'}}>
                   {displayOpenTables.map(order => {
                     const tableCode = order.tableLabel || (order.customerName ? order.customerName.replace(/^Table\s*/i, '') : '1');
-                    const matched = tables.find(t => t.table_code === tableCode || t.commerce_order_id === Number(order.id));
+                    const normOrderCode = tableCode.trim().toUpperCase().replace(/^(TABLE\s*|T)/i, '');
+                    const matched = tables.find(t => {
+                      if (t.commerce_order_id && Number(t.commerce_order_id) === Number(order.id)) return true;
+                      const normTableCode = (t.table_code || '').trim().toUpperCase().replace(/^(TABLE\s*|T)/i, '');
+                      return Boolean(normOrderCode && normTableCode === normOrderCode);
+                    });
                     const fire = getFireState?.(order);
                     const isBillPrinted = order.isBillRequested || matched?.status === 'bill_requested';
+                    const cardOrder = isBillPrinted && !order.isBillRequested
+                      ? { ...order, isBillRequested: true }
+                      : order;
 
                     return (
                       <div
                         key={order.id}
                         className={`rounded-xl border transition-all flex flex-col justify-between overflow-hidden shadow-xs hover:shadow-md ${
                           isBillPrinted
-                            ? 'bg-sky-50/60 border-sky-300 ring-1 ring-sky-300/60'
+                            ? 'bg-sky-50/80 border-sky-400 ring-2 ring-sky-400/40'
                             : 'bg-white hover:border-slate-300 border-slate-200'
                         }`}
                       >
@@ -746,7 +1043,7 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
                           }}
                         >
                           <OrderCard
-                            order={order}
+                            order={cardOrder}
                             isSelected={selectedTableId === matched?.id}
                             variant="table"
                           />
@@ -857,6 +1154,133 @@ export const TablesScreen: React.FC<TablesScreenProps> = ({
           />
         </div>
       </div>
+
+      {/* Reservation Create / Edit Modal */}
+      <ReservationModal
+        isOpen={showReservationModal}
+        onClose={() => {
+          setShowReservationModal(false);
+          setEditingReservation(null);
+        }}
+        onSaved={meta => {
+          if (meta?.date && meta.date !== reservationDate) {
+            setReservationDate(meta.date);
+          }
+          fetchReservations();
+        }}
+        editingReservation={editingReservation}
+        defaultDate={reservationDate}
+        restaurantId={restaurantId}
+        branchId={branchId}
+        branchName={branchName}
+        cashierName={cashierName}
+        areas={areas}
+        tables={tablesWithReservations}
+        existingReservations={reservations}
+        branchCapacity={branchCapacity}
+        canManage={canManageReservations}
+        canCancel={canCancelReservation}
+        canOverrideCapacity={canOverrideReservationCapacity}
+      />
+
+      {/* Reserved Floor Table Quick-Action Modal */}
+      {reservedTablePrompt && reservedTablePrompt.upcoming_reservation && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-amber-300 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-3.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+              <div>
+                <h4 className="text-sm font-black text-amber-950">
+                  Table {reservedTablePrompt.table_code} — Reserved
+                </h4>
+                <p className="text-xs font-bold text-amber-800 mt-0.5">
+                  {reservedTablePrompt.upcoming_reservation.clients?.name || 'Guest'} •{' '}
+                  {formatReservationTime(reservedTablePrompt.upcoming_reservation.reservation_time)} •{' '}
+                  {reservedTablePrompt.upcoming_reservation.guest_count} guests
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReservedTablePrompt(null)}
+                className="p-1.5 rounded-lg hover:bg-amber-100 text-amber-900 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-4 space-y-2.5">
+              {reservedTablePrompt.upcoming_reservation.comments && (
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700">
+                  Note: "{reservedTablePrompt.upcoming_reservation.comments}"
+                </div>
+              )}
+              {canSeatReservation && (
+                <button
+                  type="button"
+                  disabled={seatingReservedTable}
+                  onClick={async () => {
+                    if (!shiftOpen) {
+                      setReservedTablePrompt(null);
+                      onOpenShift?.();
+                      return;
+                    }
+                    setSeatingReservedTable(true);
+                    const res = await seatReservation({
+                      reservation: reservedTablePrompt.upcoming_reservation!,
+                      tableCode: reservedTablePrompt.table_code,
+                      tableId: reservedTablePrompt.id,
+                      branchId,
+                      restaurantId,
+                      externalBranchId,
+                      waiterName: cashierName || 'Staff',
+                      operatorName: cashierName || 'Staff'
+                    });
+                    setSeatingReservedTable(false);
+                    if (!res.success) {
+                      alert(res.error || 'Failed to seat reservation.');
+                      return;
+                    }
+                    const guestCount = Number(reservedTablePrompt.upcoming_reservation?.guest_count) || 2;
+                    setReservedTablePrompt(null);
+                    fetchReservations();
+                    fetchState();
+                    refreshOrders();
+                    if (onOpenOrderInCart && res.tableCode) {
+                      onOpenOrderInCart(
+                        res.orderId ?? null,
+                        res.tableCode,
+                        res.sessionId,
+                        guestCount,
+                        cashierName || 'Staff',
+                        res.tableId,
+                        true
+                      );
+                    }
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-black transition cursor-pointer"
+                >
+                  {seatingReservedTable ? 'Seating...' : 'Seat Reservation & Open Table'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setReservedTablePrompt(null);
+                  setMainTab('reservations');
+                }}
+                className="w-full py-2 px-4 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-black transition cursor-pointer"
+              >
+                View in Reservations Tab
+              </button>
+              <button
+                type="button"
+                onClick={() => setReservedTablePrompt(null)}
+                className="w-full py-2 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-black transition cursor-pointer"
+              >
+                Keep Selected (Walk-in Override on Keypad)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Split Bill Modal (Only if cashier explicitly opens it) */}
       {tableForSplit && (

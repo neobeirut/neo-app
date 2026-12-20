@@ -1851,6 +1851,12 @@ export default function PosWaiterScreen({ user: initialUser, onExit }: PosWaiter
             isShiftOpen={isShiftOpen}
             activeShift={activeShift}
             canOpenNewTables={isShiftOpen && !isOverdueShift && hasPosPermission(currentUser, 'open_table')}
+            canViewReservations={hasPosPermission(currentUser, 'view_reservations')}
+            canCreateReservation={hasPosPermission(currentUser, 'create_reservation')}
+            canManageReservations={hasPosPermission(currentUser, 'manage_reservations')}
+            canSeatReservation={hasPosPermission(currentUser, 'seat_reservation')}
+            canCancelReservation={hasPosPermission(currentUser, 'cancel_reservation')}
+            canOverrideReservationCapacity={hasPosPermission(currentUser, 'override_reservation_capacity')}
             isTableAdmin={isCurrentUserManager}
             onOpenOrderInCart={handleOpenTableOrder}
             onFloorTablesLoaded={setFloorTables}

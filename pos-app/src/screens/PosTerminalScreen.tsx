@@ -6654,6 +6654,12 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
             <div className="flex-1 overflow-hidden">
               <TablesScreen
                 canOpenNewTables={isShiftOpen && !isOverdueShift && hasPosPermission(activeCashier || user, 'open_table')}
+                canViewReservations={hasPosPermission(activeCashier || user, 'view_reservations')}
+                canCreateReservation={hasPosPermission(activeCashier || user, 'create_reservation')}
+                canManageReservations={hasPosPermission(activeCashier || user, 'manage_reservations')}
+                canSeatReservation={hasPosPermission(activeCashier || user, 'seat_reservation')}
+                canCancelReservation={hasPosPermission(activeCashier || user, 'cancel_reservation')}
+                canOverrideReservationCapacity={hasPosPermission(activeCashier || user, 'override_reservation_capacity')}
                 isShiftOpen={isShiftOpen}
                 onOpenShift={() => setIsOpenShiftModalOpen(true)}
                 branchId={currentBranchId || commerceBranchLink?.flow_branch_id || branchCapabilities?.branchId || ''}
