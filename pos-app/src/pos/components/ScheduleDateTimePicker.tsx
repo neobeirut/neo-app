@@ -62,6 +62,7 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
   const effectiveMinDate = minDate || todayIso;
 
   const [openPanel, setOpenPanel] = useState<"date" | "time" | null>(null);
+  const [pendingPeriod, setPendingPeriod] = useState<"AM" | "PM" | null>(null);
 
   const selectedDateObj = useMemo(() => parseIsoDate(date) || new Date(), [date]);
   const [viewYear, setViewYear] = useState<number>(() => selectedDateObj.getFullYear());
@@ -149,28 +150,35 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
     }
   };
 
-  const getDefaultTimeParts = () => {
-    if (parsedTime) return parsedTime;
-    const now = new Date();
-    const h24 = now.getHours();
-    const period: "AM" | "PM" = h24 >= 12 ? "PM" : "AM";
-    const hour12 = h24 % 12 === 0 ? 12 : h24 % 12;
-    return { hour12, minute: 0, period };
-  };
+  // Restaurant daytime hours: 7–11 default to AM (morning), 12 & 1–6 default to PM (afternoon/evening)
+  // so entering a morning preorder at night never silently defaults 10 -> 10:00 PM.
+  const defaultPeriodForHour = (hour12: number): "AM" | "PM" =>
+    hour12 >= 7 && hour12 <= 11 ? "AM" : "PM";
 
   const handlePickHour = (hour12: number) => {
-    const base = getDefaultTimeParts();
-    onTimeChange(formatTime24(hour12, parsedTime ? base.minute : 0, base.period));
+    const minute = parsedTime ? parsedTime.minute : 0;
+    const period = parsedTime
+      ? parsedTime.period
+      : (pendingPeriod ?? defaultPeriodForHour(hour12));
+    setPendingPeriod(null);
+    onTimeChange(formatTime24(hour12, minute, period));
   };
 
   const handlePickMinute = (minute: number) => {
-    const base = getDefaultTimeParts();
-    onTimeChange(formatTime24(base.hour12, minute, base.period));
+    const hour12 = parsedTime ? parsedTime.hour12 : 10;
+    const period = parsedTime
+      ? parsedTime.period
+      : (pendingPeriod ?? defaultPeriodForHour(hour12));
+    setPendingPeriod(null);
+    onTimeChange(formatTime24(hour12, minute, period));
   };
 
   const handlePickPeriod = (period: "AM" | "PM") => {
-    const base = getDefaultTimeParts();
-    onTimeChange(formatTime24(base.hour12, parsedTime ? base.minute : 0, period));
+    if (parsedTime) {
+      onTimeChange(formatTime24(parsedTime.hour12, parsedTime.minute, period));
+    } else {
+      setPendingPeriod(period);
+    }
   };
 
   return (
@@ -354,7 +362,7 @@ export const ScheduleDateTimePicker: React.FC<ScheduleDateTimePickerProps> = ({
             </div>
             <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200">
               {(["AM", "PM"] as const).map((p) => {
-                const active = parsedTime ? parsedTime.period === p : getDefaultTimeParts().period === p;
+                const active = parsedTime ? parsedTime.period === p : pendingPeriod === p;
                 return (
                   <button
                     key={p}

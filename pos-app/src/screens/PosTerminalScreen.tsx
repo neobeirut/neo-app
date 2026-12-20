@@ -74,6 +74,7 @@ const safeTimeoutSignal = (ms: number) => typeof AbortSignal !== 'undefined' && 
 import { fireOrderRound, getBranchLocationKey, KdsScreen } from "../pos/kds";
 import { Search } from 'lucide-react';
 import { CustomerSearchModal } from "../pos/components/CustomerSearchModal";
+import { ScheduleDateTimePicker } from "../pos/components/ScheduleDateTimePicker";
 import { ProductSearchModal } from "../pos/components/ProductSearchModal";
 import {
   hasPosPermission,
@@ -8129,32 +8130,12 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
             </div>
 
             {/* Date & Time Selectors */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="text-[11px] font-bold text-slate-600 block mb-1">
-                  Target Ready Date:
-                </label>
-                <input
-                  type="date"
-                  inputMode="none"
-                  value={scheduledOrderDate}
-                  onChange={(e) => setScheduledOrderDate(e.target.value)}
-                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-semibold focus:outline-none focus:border-purple-500 shadow-xs"
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-bold text-slate-600 block mb-1">
-                  Target Ready Time:
-                </label>
-                <input
-                  type="time"
-                  inputMode="none"
-                  value={scheduledOrderTime}
-                  onChange={(e) => setScheduledOrderTime(e.target.value)}
-                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-semibold focus:outline-none focus:border-purple-500 shadow-xs"
-                />
-              </div>
-            </div>
+            <ScheduleDateTimePicker
+              date={scheduledOrderDate}
+              time={scheduledOrderTime}
+              onDateChange={setScheduledOrderDate}
+              onTimeChange={setScheduledOrderTime}
+            />
 
             {/* Special Kitchen Notes */}
             <div>
