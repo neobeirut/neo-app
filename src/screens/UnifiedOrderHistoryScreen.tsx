@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { 
-  ShoppingBag, Search, Download, 
+  ShoppingBag, Search, Download, Printer, Calendar,
   Eye, MessageSquare, ShieldCheck, RefreshCw, X, AlertTriangle, Truck, ChevronLeft, ChevronRight,
   Layers, CheckCircle2
 } from 'lucide-react';
@@ -14,6 +14,7 @@ import {
 } from '../services/unifiedOrdersService';
 import { KNOWN_CONCEPTS, type ConceptCode } from '../types/concept';
 import { api } from '../api/client';
+import OrdersItemsPrintReportModal from '../components/OrdersItemsPrintReportModal';
 
 const EMPTY_KPIS: OrderKpiSummary = {
   totalMatchingCount: 0,
@@ -32,7 +33,15 @@ const EMPTY_KPIS: OrderKpiSummary = {
   liveCount: 0
 };
 
-export default function UnifiedOrderHistoryScreen({ user, permissions }: { user: any; permissions?: any }) {
+export default function UnifiedOrderHistoryScreen({
+  user,
+  permissions,
+  initialStatus
+}: {
+  user: any;
+  permissions?: any;
+  initialStatus?: string;
+}) {
   const { activeConcept, activeProfile } = useActiveConcept();
   const [orders, setOrders] = useState<UnifiedOrder[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -48,18 +57,31 @@ export default function UnifiedOrderHistoryScreen({ user, permissions }: { user:
   // Filters — default to 'all' so historical orders are immediately visible
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedChannel, setSelectedChannel] = useState('All');
-  const [selectedStatus, setSelectedStatus] = useState('All');
+  const [selectedStatus, setSelectedStatus] = useState(initialStatus || 'All');
   const [selectedSeries, setSelectedSeries] = useState<'All' | 'STANDARD' | 'A'>('All');
   const [selectedConceptFilter, setSelectedConceptFilter] = useState<string>(activeConcept);
   const [dateRange, setDateRange] = useState<OrderDateRange>('all');
   const [customStartDate, setCustomStartDate] = useState<string>('');
   const [customEndDate, setCustomEndDate] = useState<string>('');
 
+  useEffect(() => {
+    setSelectedStatus(initialStatus || 'All');
+    if (initialStatus === 'preordered') {
+      setDateRange('all');
+    }
+    setPage(1);
+  }, [initialStatus]);
+
   // Modal Detail & Cancellation Actions
   const [selectedOrder, setSelectedOrder] = useState<UnifiedOrder | null>(null);
   const [selectedOrderItemsLoading, setSelectedOrderItemsLoading] = useState(false);
   const [cancellationReasonInput, setCancellationReasonInput] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
+
+  // Printable Items Production Report Modal
+  const [isItemsReportOpen, setIsItemsReportOpen] = useState(false);
+  const [itemsReportLoading, setItemsReportLoading] = useState(false);
+  const [itemsReportOrders, setItemsReportOrders] = useState<UnifiedOrder[]>([]);
 
   // Sync selected concept filter with global active concept
   useEffect(() => {
@@ -237,6 +259,47 @@ export default function UnifiedOrderHistoryScreen({ user, permissions }: { user:
     }
   };
 
+  const handleOpenItemsReport = async () => {
+    setIsItemsReportOpen(true);
+    setItemsReportLoading(true);
+    try {
+      const ordersWithItems = await unifiedOrdersService.getOrdersWithItemsForReport(buildFilters());
+      setItemsReportOrders(ordersWithItems);
+    } catch (err) {
+      console.error('Failed to load items report:', err);
+      alert('Failed to load orders by items report. Please try again.');
+      setIsItemsReportOpen(false);
+    } finally {
+      setItemsReportLoading(false);
+    }
+  };
+
+  const formatBeirutScheduled = (iso?: string | null) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (!Number.isFinite(d.getTime())) return iso;
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Beirut',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    }).format(d);
+  };
+
+  const isPreorderedView = selectedStatus === 'preordered';
+  const itemsReportFilterSummary = [
+    selectedConceptFilter === 'ALL' ? 'All Concepts' : selectedConceptFilter,
+    isPreorderedView ? 'Pre-ordered / Scheduled' : (selectedStatus === 'All' ? 'All Statuses' : selectedStatus),
+    selectedChannel === 'All' ? null : selectedChannel,
+    dateRange === 'all'
+      ? 'All Dates'
+      : dateRange === 'custom'
+      ? `${customStartDate || 'Start'} to ${customEndDate || 'End'}`
+      : dateRange.toUpperCase()
+  ].filter(Boolean).join(' • ');
+
   const isDeliveryBrand = activeConcept === 'OVRLOAD' || activeConcept === 'WICKD';
   const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const rangeStart = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
@@ -271,7 +334,34 @@ export default function UnifiedOrderHistoryScreen({ user, permissions }: { user:
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => {
+              if (isPreorderedView) {
+                setSelectedStatus('All');
+              } else {
+                setSelectedStatus('preordered');
+                setDateRange('all');
+              }
+              setPage(1);
+            }}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold shadow-sm transition-colors ${
+              isPreorderedView
+                ? 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600'
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
+            }`}
+          >
+            <Calendar size={14} />
+            <span>{isPreorderedView ? 'Showing Pre-ordered' : 'Pre-ordered'}</span>
+          </button>
+          <button
+            onClick={handleOpenItemsReport}
+            disabled={totalCount === 0}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white border border-slate-900 text-xs font-bold shadow-sm transition-colors"
+          >
+            <Printer size={14} />
+            <span>Print by Items</span>
+          </button>
           <button
             onClick={exportToCSV}
             disabled={exporting || totalCount === 0}
@@ -391,6 +481,7 @@ export default function UnifiedOrderHistoryScreen({ user, permissions }: { user:
             className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 font-medium focus:outline-none"
           >
             <option value="All">All Statuses</option>
+            <option value="preordered">📅 Pre-ordered / Scheduled</option>
             <option value="completed">Completed</option>
             <option value="delivered">Delivered</option>
             <option value="pending">Pending</option>
@@ -528,6 +619,11 @@ export default function UnifiedOrderHistoryScreen({ user, permissions }: { user:
                           <span className="text-[10px] text-slate-400">
                             {new Date(o.created_at).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })} {new Date(o.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} • {o.branch_name}
                           </span>
+                          {o.is_scheduled && (
+                            <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-bold w-fit">
+                              📅 Due: {o.scheduled_for ? formatBeirutScheduled(o.scheduled_for) : (o.scheduled_time_display || 'Scheduled')}
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -1036,6 +1132,15 @@ export default function UnifiedOrderHistoryScreen({ user, permissions }: { user:
           </div>
         </div>
       )}
+
+      <OrdersItemsPrintReportModal
+        isOpen={isItemsReportOpen}
+        onClose={() => setIsItemsReportOpen(false)}
+        orders={itemsReportOrders}
+        loading={itemsReportLoading}
+        filterSummary={itemsReportFilterSummary}
+        isPreorderedMode={isPreorderedView}
+      />
     </div>
   );
 }

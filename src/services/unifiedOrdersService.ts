@@ -37,6 +37,10 @@ export interface UnifiedOrder {
   created_at: string;
   completed_at?: string | null;
   items_count?: number;
+  is_scheduled?: boolean;
+  scheduled_for?: string | null;
+  scheduled_time_display?: string | null;
+  scheduled_notes?: string | null;
   // Restaurant-specific fields (for NÉO)
   table_number?: string;
   guest_count?: number;
@@ -108,6 +112,7 @@ const ORDER_SELECT_COLUMNS = `
   marketplace_commission_usd, net_receivable_usd, status, order_channel_status,
   data_provenance, source_system, source_order_id, items_count,
   created_at, completed_at,
+  is_scheduled, scheduled_for, scheduled_time_display, scheduled_notes,
   customer_name, customer_phone, delivery_address, special_instructions,
   invoice_number, invoice_series, is_canceled, cancellation_reason, canceled_at, canceled_by,
   table_label, guest_count, waiter_name
@@ -242,20 +247,29 @@ function applyOrderFilters(query: any, filters: OrderFilters) {
     }
   }
 
+  const isPreorderedFilter = String(filters.status || '').toLowerCase() === 'preordered';
+
   if (filters.status && filters.status !== 'All') {
-    q = q.eq('status', filters.status.toLowerCase());
+    if (isPreorderedFilter) {
+      q = q
+        .eq('is_scheduled', true)
+        .not('status', 'in', '("completed","cancelled","canceled","voided","delivered")');
+    } else {
+      q = q.eq('status', filters.status.toLowerCase());
+    }
   }
 
   if (filters.series && filters.series !== 'All') {
     q = q.eq('invoice_series', filters.series);
   }
 
+  const dateColumn = isPreorderedFilter ? 'scheduled_for' : 'created_at';
   const { startIso, endIso } = resolveBeirutDateBounds(filters.dateRange, filters.startDate, filters.endDate);
   if (startIso) {
-    q = q.gte('created_at', startIso);
+    q = q.gte(dateColumn, startIso);
   }
   if (endIso) {
-    q = q.lte('created_at', endIso);
+    q = q.lte(dateColumn, endIso);
   }
 
   if (filters.search && filters.search.trim()) {
@@ -343,6 +357,10 @@ function mapDbOrderRow(o: any, handoverByOrderId: Map<string, any>): UnifiedOrde
     created_at: o.created_at,
     completed_at: o.completed_at ?? null,
     items_count: o.items_count != null ? Number(o.items_count) : undefined,
+    is_scheduled: Boolean(o.is_scheduled || o.scheduled_for),
+    scheduled_for: o.scheduled_for || null,
+    scheduled_time_display: o.scheduled_time_display || null,
+    scheduled_notes: o.scheduled_notes || null,
     table_number: o.table_label || undefined,
     guest_count: o.guest_count != null ? Number(o.guest_count) : undefined,
     server_name: o.waiter_name || undefined,
@@ -369,10 +387,19 @@ export const unifiedOrdersService = {
       .from('pos_orders')
       .select(ORDER_SELECT_COLUMNS, { count: 'exact' });
 
-    query = applyOrderFilters(query, filters)
-      .order('created_at', { ascending: false })
-      .order('id', { ascending: false })
-      .range(from, to);
+    const isPreorderedFilter = String(filters.status || '').toLowerCase() === 'preordered';
+    query = applyOrderFilters(query, filters);
+    if (isPreorderedFilter) {
+      query = query
+        .order('scheduled_for', { ascending: true, nullsFirst: false })
+        .order('id', { ascending: true })
+        .range(from, to);
+    } else {
+      query = query
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to);
+    }
 
     const { data: dbOrders, count, error } = await query;
     if (error) {
@@ -551,6 +578,74 @@ export const unifiedOrdersService = {
       total_price: Number(it.total_price || 0),
       customizations: it.customizations,
       comment: it.comment
+    }));
+  },
+
+  getOrdersWithItemsForReport: async (filters: OrderFilters): Promise<UnifiedOrder[]> => {
+    const isPreorderedFilter = String(filters.status || '').toLowerCase() === 'preordered';
+    const allRows: any[] = [];
+    const chunkSize = 500;
+
+    for (let offset = 0; offset < 2000; offset += chunkSize) {
+      let q = supabasePublic.from('pos_orders').select(ORDER_SELECT_COLUMNS);
+      q = applyOrderFilters(q, filters);
+      if (isPreorderedFilter) {
+        q = q
+          .order('scheduled_for', { ascending: true, nullsFirst: false })
+          .order('id', { ascending: true });
+      } else {
+        q = q
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false });
+      }
+      q = q.range(offset, offset + chunkSize - 1);
+
+      const { data, error } = await q;
+      if (error) {
+        throw new Error(`Failed to load orders for items report: ${error.message}`);
+      }
+      const batch = data || [];
+      allRows.push(...batch);
+      if (batch.length < chunkSize) break;
+    }
+
+    const emptyHandovers = new Map<string, any>();
+    const mapped = allRows.map((o: any) => mapDbOrderRow(o, emptyHandovers));
+    const orderIds = mapped.map(o => o.id);
+    const itemsByOrderId = new Map<string, UnifiedOrderItem[]>();
+
+    const idBatchSize = 150;
+    for (let i = 0; i < orderIds.length; i += idBatchSize) {
+      const idSlice = orderIds.slice(i, i + idBatchSize);
+      const { data: itemRows, error: itemErr } = await supabasePublic
+        .from('pos_order_items')
+        .select('id, order_id, product_id, product_name, quantity, unit_price, total_price, customizations, comment')
+        .in('order_id', idSlice)
+        .order('id', { ascending: true });
+
+      if (itemErr) {
+        throw new Error(`Failed to load items for report: ${itemErr.message}`);
+      }
+
+      for (const it of (itemRows || [])) {
+        const key = String(it.order_id);
+        if (!itemsByOrderId.has(key)) itemsByOrderId.set(key, []);
+        itemsByOrderId.get(key)!.push({
+          id: it.id,
+          product_id: it.product_id,
+          product_name: it.product_name || 'Item',
+          quantity: Number(it.quantity || 1),
+          unit_price: Number(it.unit_price || 0),
+          total_price: Number(it.total_price || 0),
+          customizations: it.customizations,
+          comment: it.comment
+        });
+      }
+    }
+
+    return mapped.map(o => ({
+      ...o,
+      items: itemsByOrderId.get(String(o.id)) || []
     }));
   },
 

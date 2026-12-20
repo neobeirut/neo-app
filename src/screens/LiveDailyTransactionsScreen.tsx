@@ -29,6 +29,15 @@ import {
 } from '../services/liveDailyReportService';
 import { getRestaurantId } from '../api/supabase';
 
+function getDisplayStatus(o: LiveDailyOrder): string {
+  if (o.is_canceled) return 'Canceled';
+  const st = String(o.status || '').toLowerCase();
+  if (o.is_scheduled && !['completed', 'closed', 'delivered', 'paid', 'ready'].includes(st)) {
+    return 'Pre-ordered';
+  }
+  return o.status;
+}
+
 function fmtUsd(val: number | null | undefined): string {
   return `$${Number(val || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
@@ -179,7 +188,8 @@ export default function LiveDailyTransactionsScreen({ user }: { user?: any; perm
     downloadCsv(
       `Live_Daily_Transactions_${report.date}.csv`,
       [
-        'Time (Beirut)',
+        'Opened Time (Beirut)',
+        'Closed Time (Beirut)',
         'Order ID',
         'Invoice #',
         'Concept',
@@ -198,6 +208,7 @@ export default function LiveDailyTransactionsScreen({ user }: { user?: any; perm
       ],
       filteredOrders.map(o => [
         fmtBeirutTime(o.created_at),
+        o.completed_at ? fmtBeirutTime(o.completed_at) : '',
         o.id,
         o.invoice_number || '',
         o.concept_name,
@@ -207,7 +218,7 @@ export default function LiveDailyTransactionsScreen({ user }: { user?: any; perm
         o.customer_name || '',
         o.waiter_name || o.cashier_name || '',
         o.payment_method,
-        o.is_canceled ? 'cancelled' : o.status,
+        getDisplayStatus(o),
         o.subtotal_amount.toFixed(2),
         o.discount_amount.toFixed(2),
         o.delivery_fee.toFixed(2),
@@ -712,7 +723,8 @@ export default function LiveDailyTransactionsScreen({ user }: { user?: any; perm
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
               <thead>
                 <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left', color: '#475569' }}>
-                  <th style={{ padding: '11px 14px' }}>Time</th>
+                  <th style={{ padding: '11px 14px' }}>Opened</th>
+                  <th style={{ padding: '11px 14px' }}>Closed</th>
                   <th style={{ padding: '11px 14px' }}>Order / Invoice</th>
                   <th style={{ padding: '11px 14px' }}>Concept / Branch</th>
                   <th style={{ padding: '11px 14px' }}>Channel / Table</th>
@@ -726,7 +738,7 @@ export default function LiveDailyTransactionsScreen({ user }: { user?: any; perm
               <tbody>
                 {filteredOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={9} style={{ padding: '32px', textAlign: 'center', color: '#94a3b8' }}>
+                    <td colSpan={10} style={{ padding: '32px', textAlign: 'center', color: '#94a3b8' }}>
                       No orders matching your filters for {selectedDate}.
                     </td>
                   </tr>
@@ -741,6 +753,9 @@ export default function LiveDailyTransactionsScreen({ user }: { user?: any; perm
                     >
                       <td style={{ padding: '10px 14px', fontFamily: 'monospace', color: '#475569', whiteSpace: 'nowrap' }}>
                         {fmtBeirutTime(o.created_at)}
+                      </td>
+                      <td style={{ padding: '10px 14px', fontFamily: 'monospace', color: o.completed_at ? '#0f172a' : '#94a3b8', fontWeight: o.completed_at ? 600 : 400, whiteSpace: 'nowrap' }}>
+                        {fmtBeirutTime(o.completed_at)}
                       </td>
                       <td style={{ padding: '10px 14px', fontWeight: 700, color: '#0f172a' }}>
                         #{o.id}
@@ -795,7 +810,7 @@ export default function LiveDailyTransactionsScreen({ user }: { user?: any; perm
                               : '#92400e',
                           }}
                         >
-                          {o.is_canceled ? 'Canceled' : o.status}
+                          {getDisplayStatus(o)}
                         </span>
                       </td>
                       <td style={{ padding: '10px 14px', textAlign: 'right', fontFamily: 'monospace', fontWeight: 800, color: '#0f172a' }}>
@@ -1045,7 +1060,8 @@ export default function LiveDailyTransactionsScreen({ user }: { user?: any; perm
                 </h3>
                 <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
                   {selectedOrder.concept_name} • {selectedOrder.branch_name} • {selectedOrder.channel}
-                  {selectedOrder.table_label ? ` (${selectedOrder.table_label})` : ''} • {fmtBeirutTime(selectedOrder.created_at)}
+                  {selectedOrder.table_label ? ` (${selectedOrder.table_label})` : ''} • Opened {fmtBeirutTime(selectedOrder.created_at)}
+                  {selectedOrder.completed_at ? ` • Closed ${fmtBeirutTime(selectedOrder.completed_at)}` : ''}
                 </div>
               </div>
               <button
@@ -1091,7 +1107,7 @@ export default function LiveDailyTransactionsScreen({ user }: { user?: any; perm
 
             <div style={{ padding: '14px 20px', borderTop: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px' }}>
               <div>
-                Payment: <strong>{selectedOrder.payment_method}</strong> • Status: <strong>{selectedOrder.status}</strong>
+                Payment: <strong>{selectedOrder.payment_method}</strong> • Status: <strong>{getDisplayStatus(selectedOrder)}</strong>
               </div>
               <div style={{ fontFamily: 'monospace', fontWeight: 800, fontSize: '16px', color: '#1e5c4f' }}>
                 {fmtUsd(selectedOrder.total_amount)}

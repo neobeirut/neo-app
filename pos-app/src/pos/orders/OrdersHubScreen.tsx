@@ -127,7 +127,8 @@ export const OrdersHubScreen: React.FC<OrdersHubScreenProps> = ({
   const handleCardClick = (order: FlowPosOrder) => {
     setSelectedOrderId(order.id);
     const isCancelled = isOrderCanceled(order);
-    if (!isCancelled && (order.isTableOrder || activeStatusTab === 'TABLES')) {
+    const isCompleted = order.statusGroup === 'COMPLETED';
+    if (!isCancelled && !isCompleted && (order.isTableOrder || activeStatusTab === 'TABLES')) {
       if (isShiftOpen === false) {
         onOpenShift?.();
         return;
@@ -181,6 +182,7 @@ export const OrdersHubScreen: React.FC<OrdersHubScreenProps> = ({
             parsedMods = [it.customizations];
           }
         }
+        const resolvedNote = String(it.comment || it.note || it.notes || it.special_instructions || '').trim();
         return {
           ...it,
           id: it.id || it.product_id,
@@ -190,12 +192,14 @@ export const OrdersHubScreen: React.FC<OrdersHubScreenProps> = ({
           quantity: Number(it.quantity || it.qty || 1),
           selectedCustomizations: parsedMods,
           customizations: parsedMods,
-          note: it.comment || it.note || ''
+          note: resolvedNote,
+          comment: resolvedNote
         };
       });
 
       const effBranchId = String(flowBranchId || orderObj.rawOrder?.branch_id || branchId || '9c214659-9cc7-4f33-b115-cbbb8a823a94');
       const effRestId = restaurantId || orderObj.rawOrder?.restaurant_id || undefined;
+      const rawOrderNote = orderObj.specialInstructions || orderObj.rawOrder?.special_instructions || undefined;
 
       const { jobs } = await buildPreparationPrintJobs({
         orderMetadata: {
@@ -213,7 +217,9 @@ export const OrdersHubScreen: React.FC<OrdersHubScreenProps> = ({
           is_scheduled: Boolean(orderObj.isScheduled),
           scheduled_for: orderObj.scheduledFor || undefined,
           scheduled_time_display: orderObj.scheduledTimeDisplay || undefined,
-          scheduled_notes: orderObj.scheduledNotes || undefined
+          scheduled_notes: orderObj.scheduledNotes || undefined,
+          special_instructions: rawOrderNote,
+          order_note: rawOrderNote
         },
         items: normalizedPrepItems,
         branchId: effBranchId,
@@ -231,7 +237,7 @@ export const OrdersHubScreen: React.FC<OrdersHubScreenProps> = ({
   const handleStatusUpdate = async (orderId: string | number, newStatus: string, expectedVersion: number) => {
     const prevOrder =
       (activeDetailOrder && String(activeDetailOrder.id) === String(orderId) ? activeDetailOrder : null) ||
-      orders.find(o => String(o.id) === String(orderId)) ||
+      filteredOrders.find(o => String(o.id) === String(orderId)) ||
       null;
     const prevRawStatus = String(prevOrder?.rawStatus || '').toLowerCase();
     const wasNewOrder = prevOrder?.statusGroup === 'NEW' || prevRawStatus === 'new' || prevRawStatus === 'pending';
@@ -677,7 +683,8 @@ export const OrdersHubScreen: React.FC<OrdersHubScreenProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {filteredOrders.map(order => {
               const isCancelled = isOrderCanceled(order);
-              const isTable = !isCancelled && (order.isTableOrder || activeStatusTab === 'TABLES');
+              const isCompleted = order.statusGroup === 'COMPLETED';
+              const isTable = !isCancelled && !isCompleted && (order.isTableOrder || activeStatusTab === 'TABLES');
               const fire = isTable && getFireState ? getFireState(order) : null;
               const isBillPrinted = order.isBillRequested;
 
@@ -753,24 +760,33 @@ export const OrdersHubScreen: React.FC<OrdersHubScreenProps> = ({
 
                       <button
                         type="button"
-                        disabled={isShiftOpen === false}
+                        disabled={isShiftOpen === false || order.isPaidInAdvance || order.paymentStatus === 'paid' || order.paymentStatus === 'paid_legacy' || Boolean(order.rawOrder?.completed_at) || Boolean(order.rawOrder?.invoice_number)}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (isShiftOpen === false) {
                             onOpenShift?.();
                             return;
                           }
+                          if (order.isPaidInAdvance || order.paymentStatus === 'paid' || order.paymentStatus === 'paid_legacy' || Boolean(order.rawOrder?.completed_at) || Boolean(order.rawOrder?.invoice_number)) {
+                            return;
+                          }
                           onSettleOrder?.(order);
                         }}
                         className={`py-1 rounded-lg font-black text-[10px] flex items-center justify-center gap-0.5 transition active:scale-95 shadow-xs ${
-                          isShiftOpen === false
+                          isShiftOpen === false || order.isPaidInAdvance || order.paymentStatus === 'paid' || order.paymentStatus === 'paid_legacy' || Boolean(order.rawOrder?.completed_at) || Boolean(order.rawOrder?.invoice_number)
                             ? "bg-slate-100 text-slate-400 border border-slate-200 opacity-40 cursor-not-allowed"
                             : "bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 cursor-pointer"
                         }`}
-                        title={isShiftOpen === false ? "Cannot settle while shift is closed" : "Collect payment and close table"}
+                        title={
+                          order.isPaidInAdvance || order.paymentStatus === 'paid' || order.paymentStatus === 'paid_legacy' || Boolean(order.rawOrder?.completed_at) || Boolean(order.rawOrder?.invoice_number)
+                            ? "Already paid & settled"
+                            : isShiftOpen === false
+                            ? "Cannot settle while shift is closed"
+                            : "Collect payment and close table"
+                        }
                       >
-                        <span>💳</span>
-                        <span className="truncate">Settle</span>
+                        <span>{order.isPaidInAdvance || order.paymentStatus === 'paid' || order.paymentStatus === 'paid_legacy' || Boolean(order.rawOrder?.completed_at) || Boolean(order.rawOrder?.invoice_number) ? '🔒' : '💳'}</span>
+                        <span className="truncate">{order.isPaidInAdvance || order.paymentStatus === 'paid' || order.paymentStatus === 'paid_legacy' || Boolean(order.rawOrder?.completed_at) || Boolean(order.rawOrder?.invoice_number) ? 'Paid' : 'Settle'}</span>
                       </button>
                     </div>
                   </div>
@@ -798,6 +814,10 @@ export const OrdersHubScreen: React.FC<OrdersHubScreenProps> = ({
         onOpenInTicket={onOpenOrderToTicket}
         onStatusUpdate={handleStatusUpdate}
         onRequestVoid={onRequestVoid}
+        onRefund={(order) => {
+          setOrderForPaymentAction(order);
+          setIsRefundModalOpen(true);
+        }}
         onRequestDispatch={handleDispatchDriver}
         onReprint={onReprint}
         onReprintKitchen={(order) => printOrderKitchenTicket(order, true)}

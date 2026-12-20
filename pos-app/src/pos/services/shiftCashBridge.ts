@@ -1216,13 +1216,71 @@ export async function addDailyPayment(payment: {
 }
 
 /**
+ * Record an audit log entry in activity_logs for POS cash-in / cash-out / payment actions.
+ * Always stores who entered the authorizing PIN (authorizer_id / authorizer_name) and the POS cashier.
+ */
+export async function logDailyPaymentAudit(entry: {
+  action: 'POS_CASH_IN' | 'POS_CASH_OUT' | 'POS_DAILY_PAYMENT_DELETED';
+  dailyPaymentId?: string | null;
+  cashierName: string;
+  authorizerId?: string | null;
+  authorizerName?: string | null;
+  recordType?: string;
+  reason?: string | null;
+  supplier?: string | null;
+  amountUsd?: number;
+  amountLbp?: number;
+  branch?: string;
+  shift?: string;
+  date?: string;
+  notes?: string | null;
+  before?: any;
+  restaurantId?: string;
+}) {
+  try {
+    const rid = entry.restaurantId || getGlobalRestaurantId() || null;
+    const details = {
+      daily_payment_id: entry.dailyPaymentId || null,
+      record_type: entry.recordType || null,
+      reason: entry.reason || null,
+      supplier: entry.supplier || null,
+      amount_usd: entry.amountUsd ?? 0,
+      amount_lbp: entry.amountLbp ?? 0,
+      branch: entry.branch || null,
+      shift: entry.shift || null,
+      date: entry.date || null,
+      cashier_name: entry.cashierName || null,
+      authorizer_id: entry.authorizerId || null,
+      authorizer_name: entry.authorizerName || null,
+      pin_verified: Boolean(entry.authorizerId || entry.authorizerName),
+      notes: entry.notes || null,
+      before: entry.before || null,
+      source: 'POS',
+      timestamp: new Date().toISOString()
+    };
+
+    const { error } = await supabase.from('activity_logs').insert([{
+      restaurant_id: rid,
+      user_name: entry.cashierName || entry.authorizerName || 'POS',
+      action: entry.action,
+      details: JSON.stringify(details)
+    }]);
+    if (error) {
+      console.warn('[shiftCashBridge] Failed to write daily payment audit log:', error.message);
+    }
+  } catch (err: any) {
+    console.warn('[shiftCashBridge] Exception writing daily payment audit log:', err?.message);
+  }
+}
+
+/**
  * Delete a daily payment record
  */
-export async function deleteDailyPayment(id: string) {
+export async function deleteDailyPayment(id: string, actorName?: string) {
   try {
     const { data: payment } = await supabase
       .from('daily_payments')
-      .select('id, shift_id, date, branch')
+      .select('*')
       .eq('id', id)
       .maybeSingle();
 
@@ -1243,6 +1301,24 @@ export async function deleteDailyPayment(id: string) {
       .delete()
       .eq('id', id);
     if (error) return { success: false, error: error.message };
+
+    if (payment) {
+      await logDailyPaymentAudit({
+        action: 'POS_DAILY_PAYMENT_DELETED',
+        dailyPaymentId: id,
+        cashierName: actorName || payment.user_name || 'POS',
+        recordType: payment.type,
+        supplier: payment.supplier,
+        amountUsd: Number(payment.amount_usd) || 0,
+        amountLbp: Number(payment.amount_lbp) || 0,
+        branch: payment.branch,
+        shift: payment.shift,
+        date: payment.date,
+        before: payment,
+        restaurantId: payment.restaurant_id
+      });
+    }
+
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err?.message };

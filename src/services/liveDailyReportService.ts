@@ -313,37 +313,44 @@ export async function fetchLiveDailyReport(filters: LiveDailyFilters): Promise<L
 
   // 2. Fetch orders, open tables, shifts, daily payments, and void receipts in parallel
   const fetchOrders = async (): Promise<any[]> => {
-    const all: any[] = [];
-    for (let offset = 0; ; offset += 1000) {
-      let q = supabasePublic
-        .from('pos_orders')
-        .select(
-          'id, invoice_number, invoice_series, concept_id, branch_id, order_type, order_source, status, is_canceled, cancellation_reason, is_scheduled, scheduled_for, table_label, guest_count, waiter_name, cashier_name, customer_name, customer_phone, payment_method, tendered_amount, subtotal_amount, discount_amount, delivery_fee, total_amount, exchange_rate, items_count, created_at, completed_at'
-        )
-        .eq('restaurant_id', restaurantId)
-        .gte('created_at', startIso)
-        .lt('created_at', endIso)
-        .order('created_at', { ascending: false })
-        .range(offset, offset + 999);
+    const byId = new Map<string, any>();
+    const selectCols =
+      'id, invoice_number, invoice_series, concept_id, branch_id, order_type, order_source, status, is_canceled, cancellation_reason, is_scheduled, scheduled_for, table_label, guest_count, waiter_name, cashier_name, customer_name, customer_phone, payment_method, tendered_amount, subtotal_amount, discount_amount, delivery_fee, total_amount, exchange_rate, items_count, created_at, completed_at';
 
-      if (allowedBranchIds) q = q.in('branch_id', allowedBranchIds);
-      if (filters.conceptId && filters.conceptId !== 'ALL') {
-        if (filters.conceptId === '00000000-0000-0000-0000-000000000001') {
-          q = q.or(`concept_id.eq.${filters.conceptId},concept_id.is.null`);
-        } else {
-          q = q.eq('concept_id', filters.conceptId);
+    const runWindowQuery = async (timeCol: 'created_at' | 'completed_at') => {
+      for (let offset = 0; ; offset += 1000) {
+        let q = supabasePublic
+          .from('pos_orders')
+          .select(selectCols)
+          .eq('restaurant_id', restaurantId)
+          .gte(timeCol, startIso)
+          .lt(timeCol, endIso)
+          .order(timeCol, { ascending: false })
+          .range(offset, offset + 999);
+
+        if (allowedBranchIds) q = q.in('branch_id', allowedBranchIds);
+        if (filters.conceptId && filters.conceptId !== 'ALL') {
+          if (filters.conceptId === '00000000-0000-0000-0000-000000000001') {
+            q = q.or(`concept_id.eq.${filters.conceptId},concept_id.is.null`);
+          } else {
+            q = q.eq('concept_id', filters.conceptId);
+          }
         }
-      }
 
-      const { data, error } = await q;
-      if (error) {
-        console.warn('[liveDailyReport] pos_orders query warning:', error.message);
-        break;
+        const { data, error } = await q;
+        if (error) {
+          console.warn(`[liveDailyReport] pos_orders (${timeCol}) query warning:`, error.message);
+          break;
+        }
+        (data || []).forEach(row => byId.set(String(row.id), row));
+        if (!data || data.length < 1000) break;
       }
-      all.push(...(data || []));
-      if (!data || data.length < 1000) break;
-    }
-    return all;
+    };
+
+    await Promise.all([runWindowQuery('created_at'), runWindowQuery('completed_at')]);
+    return Array.from(byId.values()).sort(
+      (a, b) => Date.parse(b.completed_at || b.created_at || '') - Date.parse(a.completed_at || a.created_at || '')
+    );
   };
 
   const fetchOpenTables = async (): Promise<any[]> => {
@@ -579,6 +586,8 @@ export async function fetchLiveDailyReport(filters: LiveDailyFilters): Promise<L
     map.set(key, cur);
   };
 
+  const dayStartMs = Date.parse(startIso);
+  const dayEndMs = Date.parse(endIso);
   const activeTableOrderIds = new Set(openTables.map(t => t.order_id).filter(Boolean));
 
   orders.forEach(o => {
@@ -589,6 +598,12 @@ export async function fetchLiveDailyReport(filters: LiveDailyFilters): Promise<L
     }
 
     if (isSettledOrder(o)) {
+      // Attribute settled sales to the day the order was actually paid (completed_at),
+      // falling back to created_at for legacy rows without completed_at.
+      const paidMs = Date.parse(o.completed_at || o.created_at || '');
+      if (Number.isFinite(paidMs) && (paidMs < dayStartMs || paidMs >= dayEndMs)) {
+        return;
+      }
       completedOrdersCount += 1;
       grossSalesUsd += o.subtotal_amount || o.total_amount;
       netSalesUsd += o.total_amount;
@@ -598,6 +613,11 @@ export async function fetchLiveDailyReport(filters: LiveDailyFilters): Promise<L
       bump(channelMap, o.channel, o.total_amount);
       bump(conceptMap, o.concept_name, o.total_amount);
     } else {
+      // Exclude unpaid preorders scheduled for a future day from today's unsettled balance KPI
+      const schedMs = o.is_scheduled && o.scheduled_for ? Date.parse(o.scheduled_for) : NaN;
+      if (Number.isFinite(schedMs) && schedMs >= dayEndMs) {
+        return;
+      }
       openOrdersCount += 1;
       const isTableOrd = Boolean(o.table_label) || activeTableOrderIds.has(Number(o.id));
       if (!isTableOrd) {

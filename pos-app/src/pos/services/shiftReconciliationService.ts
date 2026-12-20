@@ -222,6 +222,9 @@ export async function calculateShiftReconciliation(params: {
               cash_lbp += total * rate;
             } else if (pm.includes('whish') || pm.includes('wish')) {
               whish_usd += total;
+            } else if (pm.includes('account') || pm.includes('on credit') || pm.includes('on_credit')) {
+              // On Account / Staff Meal: nothing collected at the register — never cash or card
+              other_usd += total;
             } else if (pm.includes('card') || pm.includes('credit')) {
               card_usd += total;
             } else if (pm === '' || pm.includes('cash')) {
@@ -697,6 +700,8 @@ export async function getDailyBranchControlSummary(branchIdentifier: string, dat
         liveTenders.whish_usd += foodIncome;
       } else if (pm.includes('card') || pm.includes('visa') || pm.includes('mastercard')) {
         liveTenders.card_usd += foodIncome;
+      } else if (pm.includes('account') || pm.includes('on credit') || pm.includes('on_credit')) {
+        // On Account / Staff Meal: not collected at the register — excluded from cash
       } else {
         liveTenders.cash_usd += foodIncome;
       }

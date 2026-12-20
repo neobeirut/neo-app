@@ -261,6 +261,27 @@ export async function notifyCustomerWhatsApp(params: {
   }
 }
 
+function normalizeScheduledForTimestamp(value?: string | null): string | null {
+  if (!value) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) return raw;
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+  if (!m) return raw;
+  const [, yStr, mStr, dStr, hStr, minStr, sStr] = m;
+  const hh = hStr ? Number(hStr) : 0;
+  const mm = minStr ? Number(minStr) : 0;
+  const ss = sStr ? Number(sStr) : 0;
+  const localDt = new Date(Number(yStr), Number(mStr) - 1, Number(dStr), hh, mm, ss, 0);
+  if (isNaN(localDt.getTime())) return raw;
+  const tzOffsetMins = -localDt.getTimezoneOffset();
+  const sign = tzOffsetMins >= 0 ? '+' : '-';
+  const absMins = Math.abs(tzOffsetMins);
+  const offH = String(Math.floor(absMins / 60)).padStart(2, '0');
+  const offM = String(absMins % 60).padStart(2, '0');
+  return `${yStr}-${mStr}-${dStr}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}${sign}${offH}:${offM}`;
+}
+
 export async function createDirectOrder(payload: CreateOrderPayload) {
   let persistedOrderId: number | string | undefined;
   try {
@@ -326,7 +347,7 @@ export async function createDirectOrder(payload: CreateOrderPayload) {
       concept_id: resolvedConceptId,
       order_type: payload.orderType || 'dine_in',
       order_source: payload.orderSource || 'POS',
-      payment_method: payload.paymentMethod || 'Cash USD',
+      payment_method: (payload.items || []).some((it: any) => it?.is_staff_meal === true) ? 'On Account' : (payload.paymentMethod || 'Cash USD'),
       customer_name: payload.customerName || (payload.orderType === 'pickup' ? 'Pickup Customer' : 'Direct Order'),
       customer_phone: payload.customerPhone || null,
       ...(payload.customer_id ? { customer_id: payload.customer_id } : {}),
@@ -361,7 +382,7 @@ export async function createDirectOrder(payload: CreateOrderPayload) {
       cashier_name: payload.cashierName || 'Cashier',
       terminal_id: payload.terminalId || 'FLOW-TERM-01',
       is_scheduled: Boolean(payload.is_scheduled),
-      scheduled_for: payload.scheduled_for || null,
+      scheduled_for: normalizeScheduledForTimestamp(payload.scheduled_for),
       scheduled_time_display: payload.scheduled_time_display || null,
       scheduled_notes: payload.scheduled_note || null,
       items_count: itemsCount,
@@ -585,6 +606,35 @@ export async function updateDirectOrderStatus(orderId: number | string, patch: a
     if (linesError) throw new Error(linesError.message);
     let currentLines = existingRows || [];
     const channel = patch.channel || resolveCanonicalSalesChannel(patch.orderType || existingOrder.order_type, patch.orderSource || existingOrder.order_source);
+    const existingStatusLower = String(existingOrder.status || '').toLowerCase();
+    const isAlreadySettled =
+      !['cancelled', 'canceled', 'voided', 'refunded'].includes(existingStatusLower) && (
+        Boolean(existingOrder.completed_at) ||
+        Boolean(existingOrder.invoice_number) ||
+        ['paid', 'paid_in_advance', 'completed', 'closed', 'delivered'].includes(existingStatusLower) ||
+        String(existingOrder.payment_status || '').toLowerCase() === 'paid' ||
+        Boolean(existingOrder.special_instructions && String(existingOrder.special_instructions).includes('PAID_IN_ADVANCE')) ||
+        Boolean(existingOrder.scheduled_notes && String(existingOrder.scheduled_notes).includes('PAID_IN_ADVANCE'))
+      );
+    const isCancelOrVoidPatch =
+      patch.inventory_void === true ||
+      ['cancelled', 'canceled', 'voided', 'refunded'].includes(String(patch.status || '').toLowerCase());
+    const isCancelledOrVoided = ['cancelled', 'canceled', 'voided', 'refunded'].includes(existingStatusLower);
+    if (isCancelledOrVoided && !isCancelOrVoidPatch) {
+      throw new Error('This order has already been cancelled or voided and cannot be updated. Create a new order instead.');
+    }
+    const isResettlementAttempt =
+      isAlreadySettled &&
+      !isCancelOrVoidPatch && (
+        String(patch.payment_status || '').toLowerCase() === 'paid' ||
+        String(patch.status || '').toLowerCase() === 'paid' ||
+        patch.tendered_amount !== undefined ||
+        patch.paymentMethod !== undefined ||
+        patch.payment_method !== undefined
+      );
+    if (isResettlementAttempt) {
+      throw new Error('This order has already been paid and settled and cannot be settled again.');
+    }
     if (Array.isArray(patch.items)) {
       const existingMap = new Map<string, any>();
       currentLines.forEach(row => { existingMap.set(String(row.id), row); if (row.line_item_id) existingMap.set(row.line_item_id, row); });
@@ -603,9 +653,9 @@ export async function updateDirectOrderStatus(orderId: number | string, patch: a
           comment: item.comment ?? item.note ?? previous?.comment ?? null };
       });
       if (new Set(rows.map((r: any) => r.line_item_id)).size !== rows.length) throw new Error('Duplicate order line identity. Reload this order.');
-      if (existingOrder.inventory_status === 'COMPLETED' || existingOrder.inventory_status === 'FAILED') {
-        // Once stock processing was attempted, keep the original sale snapshot for
-        // safe retries. Returns/voids must use the existing reversal workflow.
+      if (isAlreadySettled || existingOrder.inventory_status === 'COMPLETED' || existingOrder.inventory_status === 'FAILED') {
+        // Once an order is settled/paid or stock processing has started, keep the original sale snapshot.
+        // Returns/voids must use the existing reversal workflow; additional items require a new order.
         const signature = (values: any[]) => JSON.stringify(inventoryLines(values, channel).map(line => ({
           id: line.source_line_id, product: line.product_id, quantity: line.quantity,
           modifiers: line.customizations.map((c: any) => [c.product_customization_id, c.customization_item_id, c.name, c.quantity]).sort()
@@ -614,7 +664,13 @@ export async function updateDirectOrderStatus(orderId: number | string, patch: a
           const previous = currentLines.find(old => old.line_item_id === row.line_item_id);
           return previous && row.quantity <= previous.quantity && signature([{ ...row, quantity: previous.quantity }]) === signature([previous]);
         });
-        if (signature(rows) !== signature(currentLines) && !isApprovedReduction) throw new Error('Stock processing has already started for this order. Retry its stock update or use the void/return workflow before changing items.');
+        if (signature(rows) !== signature(currentLines) && !isApprovedReduction) {
+          throw new Error(
+            isAlreadySettled
+              ? 'This order has already been paid and settled and cannot be edited. Create a new order for additional items.'
+              : 'Stock processing has already started for this order. Retry its stock update or use the void/return workflow before changing items.'
+          );
+        }
       }
       const saved: any[] = [];
       for (const row of rows) {
@@ -635,13 +691,18 @@ export async function updateDirectOrderStatus(orderId: number | string, patch: a
       currentLines = saved;
     }
     const paymentReceived = patch.status === 'completed' || patch.status === 'paid' || String(patch.payment_status).toLowerCase() === 'paid';
+    const isNowPaid = paymentReceived || patch.is_inventory_commit === true;
     const updateData: any = { updated_at: new Date().toISOString() };
     if (paymentReceived && !existingOrder.completed_at) {
       updateData.completed_at = new Date().toISOString();
       if (!['paid','completed'].includes(existingOrder.status) && patch.terminalId) updateData.terminal_id = patch.terminalId;
     }
     for (const key of ['status','payment_method','customer_name','customer_phone','delivery_address','order_type','special_instructions','tendered_amount','tendered_currency','change_amount','change_currency','is_scheduled','scheduled_for','scheduled_time_display','scheduled_notes']) {
-      if (patch[key] !== undefined) updateData[key] = patch[key];
+      if (patch[key] !== undefined) {
+        updateData[key] = key === 'scheduled_for'
+          ? normalizeScheduledForTimestamp(patch[key])
+          : patch[key];
+      }
     }
     if (patch.payment_method === undefined && patch.paymentMethod !== undefined) updateData.payment_method = patch.paymentMethod;
     if (patch.customer_name === undefined && patch.customerName !== undefined) updateData.customer_name = patch.customerName;
@@ -650,6 +711,7 @@ export async function updateDirectOrderStatus(orderId: number | string, patch: a
     if (patch.order_type === undefined && patch.orderType !== undefined) updateData.order_type = patch.orderType;
     if (patch.scheduled_notes === undefined && patch.scheduled_note !== undefined) updateData.scheduled_notes = patch.scheduled_note;
     if (patch.subtotal !== undefined || patch.subtotal_amount !== undefined) updateData.subtotal_amount = patch.subtotal_amount ?? patch.subtotal;
+    if (patch.deliveryFee !== undefined || patch.delivery_fee !== undefined) updateData.delivery_fee = Number(patch.delivery_fee ?? patch.deliveryFee) || 0;
     if (patch.discountAmount !== undefined || patch.discount_amount !== undefined) updateData.discount_amount = patch.discount_amount ?? patch.discountAmount;
     if (patch.discountLabel !== undefined || patch.discount_label !== undefined) updateData.discount_label = patch.discount_label ?? patch.discountLabel;
     if (patch.total !== undefined || patch.total_amount !== undefined) updateData.total_amount = patch.total_amount ?? patch.total;
@@ -678,12 +740,13 @@ export async function updateDirectOrderStatus(orderId: number | string, patch: a
         console.warn('[updateDirectOrderStatus] Mobile status sync warning:', err);
       });
     }
-    const isNowPaid = patch.status === 'completed' || patch.status === 'paid' || String(patch.payment_status).toLowerCase() === 'paid' || patch.is_inventory_commit === true;
     let inventory: any = null;
     if (isNowPaid) {
-      inventory = await deductPosOrderInventory(orderId, data.branch_id, currentLines, data.restaurant_id, data.cashier_name, channel);
+      if (!(isAlreadySettled && existingOrder.inventory_status === 'COMPLETED')) {
+        inventory = await deductPosOrderInventory(orderId, data.branch_id, currentLines, data.restaurant_id, data.cashier_name, channel);
+      }
       try {
-        if (!['paid', 'completed', 'delivered', 'closed'].includes(existingOrder.status)) await recordOrderTenderReceivable({ restaurantId: data.restaurant_id, branchId: data.branch_id, orderId: Number(orderId),
+        if (!isAlreadySettled && !['paid', 'completed', 'delivered', 'closed'].includes(existingOrder.status)) await recordOrderTenderReceivable({ restaurantId: data.restaurant_id, branchId: data.branch_id, orderId: Number(orderId),
           paymentMethod: data.payment_method || 'Cash USD', total: Number(data.total_amount || 0),
           tenderedAmount: Number(data.tendered_amount ?? data.total_amount ?? 0), tenderedCurrency: data.tendered_currency || 'USD',
           changeAmount: Number(data.change_amount || 0), changeCurrency: data.change_currency || 'USD', exchangeRate: Number(data.exchange_rate) || 90000 });
@@ -825,37 +888,64 @@ export async function fetchDirectOrders(
 ) {
   try {
     const rid = restaurantId || getGlobalRestaurantId();
-    let query = supabase
-      .from('pos_orders')
-      .select('*, pos_order_items(*)')
-      .order('created_at', { ascending: false })
-      .limit(100);
-
-    if (rid) query = query.eq('restaurant_id', rid);
-    if (conceptId) query = query.eq('concept_id', conceptId);
-    if (branchId || flowBranchId) {
-      const bVals = Array.from(
-        new Set([branchId ? String(branchId) : null, flowBranchId ? String(flowBranchId) : null].filter(Boolean))
-      ) as string[];
-      if (bVals.length > 1) {
-        query = query.in('branch_id', bVals);
-      } else if (bVals.length === 1) {
-        query = query.eq('branch_id', bVals[0]);
+    const applyScope = (q: any) => {
+      if (rid) q = q.eq('restaurant_id', rid);
+      if (conceptId) q = q.eq('concept_id', conceptId);
+      if (branchId || flowBranchId) {
+        const bVals = Array.from(
+          new Set([branchId ? String(branchId) : null, flowBranchId ? String(flowBranchId) : null].filter(Boolean))
+        ) as string[];
+        if (bVals.length > 1) {
+          q = q.in('branch_id', bVals);
+        } else if (bVals.length === 1) {
+          q = q.eq('branch_id', bVals[0]);
+        }
       }
-    }
+      return q;
+    };
+
+    let recentQuery = applyScope(
+      supabase
+        .from('pos_orders')
+        .select('*, pos_order_items(*)')
+        .order('created_at', { ascending: false })
+        .limit(150)
+    );
     if (shiftCutoffTime) {
-      query = query.or(
+      recentQuery = recentQuery.or(
         `created_at.gte.${shiftCutoffTime},status.in.(held,preparing,new,confirmed,ready,open,occupied,bill_requested),is_scheduled.eq.true,order_source.eq.SYNTHETIC_MIGRATION`
       );
     }
 
-    const { data, error } = await query;
-    if (error) {
-      console.error('Error fetching orders from Supabase:', error);
+    // Dedicated query for all active scheduled pre-orders and open orders so older
+    // prescheduled orders are never pushed past the recent-orders row limit.
+    const activeScheduledQuery = applyScope(
+      supabase
+        .from('pos_orders')
+        .select('*, pos_order_items(*)')
+        .or('is_scheduled.eq.true,scheduled_for.not.is.null,status.in.(held,preparing,new,confirmed,ready,open,occupied,bill_requested)')
+        .not('status', 'in', '("completed","cancelled","canceled","voided","delivered")')
+        .order('created_at', { ascending: false })
+        .limit(500)
+    );
+
+    const [recentRes, activeRes] = await Promise.all([recentQuery, activeScheduledQuery]);
+    if (recentRes.error && activeRes.error) {
+      console.error('Error fetching orders from Supabase:', recentRes.error);
       return { success: false, orders: [] };
     }
 
-    return { success: true, orders: data || [] };
+    const mergedById = new Map<string, any>();
+    for (const row of [...(recentRes.data || []), ...(activeRes.data || [])]) {
+      if (row && row.id != null && !mergedById.has(String(row.id))) {
+        mergedById.set(String(row.id), row);
+      }
+    }
+    const mergedOrders = Array.from(mergedById.values()).sort(
+      (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+    );
+
+    return { success: true, orders: mergedOrders };
   } catch (err) {
     console.error('Exception in fetchDirectOrders:', err);
     return { success: false, orders: [] };
@@ -1108,6 +1198,13 @@ export async function recordOrderTenderReceivable(params: {
   sourceTenderKey?: string;
 }) {
   const methodUpper = (params.paymentMethod || '').toUpperCase();
+
+  // On Account / credit orders (incl. Staff Meals) collect NO money at the register.
+  // Never record them as a CASH receivable — the due is settled later via Account Dues.
+  if (methodUpper.includes('ACCOUNT') || methodUpper === 'CREDIT' || methodUpper.includes('ON CREDIT') || methodUpper.includes('ON_CREDIT')) {
+    return { success: true, skipped: true } as any;
+  }
+
   let tenderType = 'CASH';
   let collectionParty = 'RESTAURANT_CASHIER';
 

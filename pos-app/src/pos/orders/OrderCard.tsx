@@ -152,11 +152,6 @@ export const OrderCard: React.FC<OrderCardProps> = ({
                   <span>{order.isTableOrder ? 'Tables' : order.channel}</span>
                 </span>
               )}
-              {order.isScheduled && (
-                <span className="px-2 py-0.5 rounded-md border text-[10px] font-black bg-amber-100 text-amber-900 border-amber-300 flex items-center gap-1">
-                  <span>📅</span> DUE: {order.scheduledTimeDisplay || order.scheduledFor || 'Scheduled'}
-                </span>
-              )}
               {order.isPaidInAdvance && (
                 <span className="px-2 py-0.5 rounded-md border text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300 flex items-center gap-1">
                   <span>🟢</span> Paid in Advance
@@ -229,6 +224,18 @@ export const OrderCard: React.FC<OrderCardProps> = ({
           )}
         </div>
 
+        {!isTableVariant && (order.isScheduled || order.statusGroup === 'PREORDERED') && (
+          <div className="mb-2 px-2.5 py-1.5 bg-amber-50 text-amber-950 border border-amber-300 rounded-lg text-[11px] font-extrabold flex items-center gap-1.5">
+            <span>📅</span>
+            <span className="uppercase text-[10px] text-amber-800 shrink-0">
+              {order.orderType === 'delivery' ? 'Delivery:' : 'Ready:'}
+            </span>
+            <span className="truncate font-black">
+              {order.scheduledTimeDisplay || order.scheduledFor || 'Date/time not set'}
+            </span>
+          </div>
+        )}
+
         {!isTableVariant && (
           <div className="text-[11px] text-slate-500 mb-2.5 line-clamp-2">
             {order.items.length > 0 ? (
@@ -273,13 +280,15 @@ export const OrderCard: React.FC<OrderCardProps> = ({
           </span>
           <span className={'ml-2 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded border ' + (
             order.paymentStatus === 'paid' ? 'bg-emerald-100 text-emerald-900 border-emerald-300' :
+            order.paymentStatus === 'on_account' ? 'bg-amber-100 text-amber-900 border-amber-300' :
             order.paymentStatus === 'paid_legacy' ? 'bg-indigo-100 text-indigo-900 border-indigo-300' :
             order.paymentStatus === 'partially_paid' ? 'bg-amber-100 text-amber-900 border-amber-300' :
             order.paymentStatus === 'refunded' ? 'bg-purple-100 text-purple-900 border-purple-300' :
             order.paymentStatus === 'partially_refunded' ? 'bg-purple-100 text-purple-900 border-purple-300' :
             'bg-rose-100 text-rose-900 border-rose-300'
           )}>
-            {order.paymentStatus === 'paid_legacy' ? 'PAID — LEGACY' :
+            {order.paymentStatus === 'on_account' ? 'ON ACCOUNT' :
+             order.paymentStatus === 'paid_legacy' ? 'PAID — LEGACY' :
              order.paymentStatus === 'partially_paid' ? 'PARTIAL' :
              order.paymentStatus === 'partially_refunded' ? 'PART. REFUND' :
              order.paymentStatus.toUpperCase()}

@@ -22,6 +22,7 @@ import ItemRecipesReportScreen from './screens/ItemRecipesReportScreen';
 import { LayoutDashboard, BarChart3, ChefHat, Users, LogOut, DollarSign, Shield, BookOpen, TrendingUp, MessageSquare, Newspaper, AlertTriangle, Sparkles, Trash2, History, Coins, Truck, ShoppingBag, ShoppingCart, Calendar, ClipboardList, Package, CheckSquare, Receipt, Briefcase, Store, ChevronDown, ChevronRight, Clock, Target, Layers, Download, Sliders, FileText, Gift, Lock, Flame, Settings, Building2, Printer, FileSpreadsheet, Database, Bot, Activity } from 'lucide-react';
 import SalesAnalyticsScreen from './screens/SalesAnalyticsScreen';
 import LiveDailyTransactionsScreen from './screens/LiveDailyTransactionsScreen';
+import SalesOnAccountReportScreen from './screens/SalesOnAccountReportScreen';
 import { api, hasAdminAccess } from './api/client';
 import { supabase } from './api/supabase';
 import { usePWA } from './hooks/usePWA';
@@ -177,6 +178,8 @@ function isSectionEnabledForUser(user: any, key: string) {
           { to: '/pos', label: 'Point of Sale (POS)', icon: <Store size={18} />, key: 'pos_terminal', externalHref: '/new/pos' },
           { to: '/live-daily-report', label: 'Live Daily Transactions', icon: <Activity size={18} />, key: 'pos_live_daily_report' },
           { to: '/pos/orders-history', label: 'Order History & Channels', icon: <History size={18} />, key: 'orders_history' },
+          { to: '/pos/preorders', label: 'Pre-ordered Orders & Items', icon: <Calendar size={18} />, key: 'orders_history' },
+          { to: '/reports/sales-on-account', label: 'Sales on Account', icon: <Coins size={18} />, key: 'reports_sales_on_account' },
           { to: '/86', label: '86 Missing Items', icon: <AlertTriangle size={18} />, visible: canAccess('missing_items', permissions?.can_view_86 !== false || permissions?.can_manage_86 !== false), key: 'missing_items' },
           { to: '/orders', label: 'Branch Orders', icon: <ShoppingBag size={18} />, visible: canAccess('orders', permissions?.can_create_orders !== false || permissions?.can_receive_orders !== false), key: 'orders' },
           { to: '/client-orders', label: 'Client Orders', icon: <Briefcase size={18} />, visible: canAccess('client_orders', !!permissions?.can_view_client_orders), key: 'client_orders' },
@@ -227,6 +230,7 @@ function isSectionEnabledForUser(user: any, key: string) {
           { to: '/finance/shift-closing-audit', label: 'Shift Closing Audit', icon: <Shield size={18} />, visible: canAccess('cash_control', !!permissions?.can_view_cash_reconciliation || !!permissions?.can_view_finance_dashboard), key: 'shift_closing_audit' },
           { to: '/finance/month-end-reconciliation', label: 'Month-End Reconciliation', icon: <Lock size={18} />, visible: canAccess('finance', !!permissions?.can_view_finance_dashboard), key: 'month_end_reconciliation' },
           { to: '/finance/payments', label: 'Payment Details', icon: <Coins size={18} />, visible: canAccess('payment_details', !!permissions?.can_view_finance_dashboard), key: 'payment_details' },
+          { to: '/reports/sales-on-account', label: 'Sales on Account', icon: <Coins size={18} />, key: 'reports_sales_on_account' },
           { to: '/wallets', label: 'Manage E-Wallets', icon: <Coins size={18} />, visible: canAccess('wallets', !!permissions?.can_manage_wallets), key: 'wallets' },
           { to: '/reel-credit', label: 'Reel Credit', icon: <Receipt size={18} />, visible: canAccess('reel_credit', !!permissions?.can_view_finance_dashboard), key: 'reel_credit' }
         ]
@@ -238,7 +242,9 @@ function isSectionEnabledForUser(user: any, key: string) {
             label: 'POS & Sales',
             items: [
               { to: '/live-daily-report', label: 'Live Daily Transactions', icon: <Activity size={18} />, key: 'reports_live_daily' },
+              { to: '/reports/sales-on-account', label: 'Sales on Account', icon: <Coins size={18} />, key: 'reports_sales_on_account' },
               { to: '/pos/orders-history', label: 'Order History & Channels', icon: <History size={18} />, key: 'orders_history' },
+              { to: '/pos/preorders', label: 'Pre-ordered Orders & Items', icon: <Calendar size={18} />, key: 'orders_history' },
               { to: '/client-orders/reports', label: 'Client Orders Reports', icon: <FileText size={18} />, visible: canAccess('client_orders', !!permissions?.can_view_client_orders), key: 'client_orders' },
               { to: '/voids', label: 'Void Receipts', icon: <Receipt size={18} />, visible: canAccess('voids', !!permissions?.can_view_voids), key: 'voids' }
             ]
@@ -921,6 +927,8 @@ function MainLayout({ user, onLogout, onUpdateUser }: { user: any; onLogout: () 
             <Route path="/crm/loyalty" element={<CrmHubScreen user={user} defaultTab="loyalty" />} />
             <Route path="/crm/delivery" element={<CrmHubScreen user={user} defaultTab="delivery" />} />
             <Route path="/reports/recipes" element={<ItemRecipesReportScreen user={user} permissions={permissions} />} />
+            <Route path="/reports/sales-on-account" element={<SalesOnAccountReportScreen user={user} permissions={permissions} />} />
+            <Route path="/pos/preorders" element={<UnifiedOrderHistoryScreen user={user} permissions={permissions} initialStatus="preordered" />} />
             <Route path="/reports" element={<Navigate to="/reports/recipes" replace />} />
             <Route path="/pos" element={<RedirectToPos />} />
             <Route path="*" element={<Navigate to="/" replace />} />

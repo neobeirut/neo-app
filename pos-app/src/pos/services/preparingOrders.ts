@@ -7,7 +7,8 @@ export function businessDay(value: Date | string = new Date()): string {
 }
 export function isFutureScheduled(order: any, today = businessDay()): boolean {
   if (order.is_scheduled !== true || !order.scheduled_for) return false;
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(order.scheduled_for) ? order.scheduled_for : businessDay(order.scheduled_for);
+  const raw = String(order.scheduled_for).trim();
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : businessDay(raw.replace(' ', 'T'));
   return Boolean(day && day > today);
 }
 export function isScheduledCarryover(order: any) {

@@ -58,6 +58,18 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     ['cancelled', 'canceled', 'voided'].includes(String(order.rawStatus || '').toLowerCase()) ||
     ['cancelled', 'canceled', 'voided'].includes(String(order.rawOrder?.status || '').toLowerCase());
 
+  const isAlreadyPaidOrSettled =
+    !isCancelled && (
+      order.statusGroup === 'COMPLETED' ||
+      ['completed', 'paid', 'paid_in_advance', 'closed', 'delivered'].includes(String(order.rawStatus || '').toLowerCase()) ||
+      ['completed', 'paid', 'paid_in_advance', 'closed', 'delivered'].includes(String(order.rawOrder?.status || '').toLowerCase()) ||
+      Boolean(order.isPaidInAdvance) ||
+      order.paymentStatus === 'paid' ||
+      order.paymentStatus === 'paid_legacy' ||
+      Boolean(order.rawOrder?.completed_at) ||
+      Boolean(order.rawOrder?.invoice_number)
+    );
+
   const isClaimedByMe = order.claimedTerminal === currentTerminalId;
   const isClaimedByOther = !!order.claimedTerminal && order.claimedTerminal !== currentTerminalId;
 
@@ -67,8 +79,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     if (
       newStatus === 'completed' &&
       onSettleOrder &&
-      order.paymentStatus !== 'paid' &&
-      order.paymentStatus !== 'paid_legacy'
+      !isAlreadyPaidOrSettled
     ) {
       if (isShiftOpen === false) {
         onOpenShift?.();
@@ -144,6 +155,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
       case 'READY': return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
       case 'COMPLETED': return 'bg-zinc-700/40 text-zinc-300 border-zinc-600';
       case 'HELD': return 'bg-orange-500/20 text-orange-300 border-orange-500/40';
+      case 'PREORDERED': return 'bg-amber-500/20 text-amber-800 border-amber-500/40';
       case 'CANCELLED': return 'bg-rose-500/20 text-rose-300 border-rose-500/40';
       default: return 'bg-gray-800 text-slate-700 border-gray-700';
     }
@@ -572,13 +584,15 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   <span className="text-slate-500 text-[10px] uppercase font-bold block">Status</span>
                   <span className={'px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase text-center ' + (
                     order.paymentStatus === 'paid' ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' :
+                    order.paymentStatus === 'on_account' ? 'bg-amber-50 text-amber-800 border border-amber-200' :
                     order.paymentStatus === 'paid_legacy' ? 'bg-indigo-50 text-indigo-800 border border-indigo-200' :
                     order.paymentStatus === 'partially_paid' ? 'bg-amber-50 text-amber-800 border border-amber-200' :
                     order.paymentStatus === 'refunded' ? 'bg-purple-50 text-purple-800 border border-purple-200' :
                     order.paymentStatus === 'partially_refunded' ? 'bg-purple-50 text-purple-800 border border-purple-200' :
                     'bg-rose-50 text-rose-800 border border-rose-200'
                   )}>
-                    {order.paymentStatus === 'paid_legacy' ? 'PAID — LEGACY' :
+                    {order.paymentStatus === 'on_account' ? 'ON ACCOUNT' :
+                     order.paymentStatus === 'paid_legacy' ? 'PAID — LEGACY' :
                      order.paymentStatus === 'partially_paid' ? 'PARTIAL' :
                      order.paymentStatus === 'partially_refunded' ? 'PART. REFUND' :
                      order.paymentStatus.toUpperCase()}
@@ -661,7 +675,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </button>
             )}
 
-            {onOpenInTicket && !isCancelled && !isCompletedOrder && !order.isMigration && (
+            {onOpenInTicket && !isCancelled && !isAlreadyPaidOrSettled && !order.isMigration && (
               <button
                 type="button"
                 onClick={() => {
@@ -677,6 +691,16 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <span>{order.isTableOrder ? '🪑' : '🛒'}</span>
                 <span>{order.isTableOrder ? 'Open Table in POS' : 'Open in Ticket'}</span>
               </button>
+            )}
+
+            {isAlreadyPaidOrSettled && !isCompletedOrder && !order.isMigration && (
+              <div
+                className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-black flex items-center gap-1.5"
+                title="This order was already paid and settled. Create a new order for any additional items."
+              >
+                <span>🔒</span>
+                <span>Paid &amp; Settled — Locked</span>
+              </div>
             )}
                 </>
               );
@@ -711,27 +735,77 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               <>
             {/* Status Promotion Buttons */}
             {(order.statusGroup === 'NEW' || order.statusGroup === 'PREORDERED') && onStatusUpdate && (
-              <button
-                type="button"
-                disabled={isUpdating}
-                onClick={() => handleStatusChange('confirmed')}
-                className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-slate-900 rounded-xl text-xs font-black transition shadow-lg shadow-blue-600/30 flex items-center gap-1.5"
-              >
-                <span>✓</span>
-                <span>{isUpdating ? 'Updating...' : 'Accept Order'}</span>
-              </button>
+              <>
+                {order.statusGroup === 'PREORDERED' ? (
+                  <button
+                    type="button"
+                    disabled={isUpdating}
+                    onClick={() => handleStatusChange('preparing')}
+                    className="px-5 py-2.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white rounded-xl text-xs font-black transition shadow-lg shadow-purple-600/30 flex items-center gap-1.5"
+                  >
+                    <span>🍳</span>
+                    <span>{isUpdating ? 'Updating...' : 'Start Preparing'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isUpdating}
+                    onClick={() => handleStatusChange('confirmed')}
+                    className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-slate-900 rounded-xl text-xs font-black transition shadow-lg shadow-blue-600/30 flex items-center gap-1.5"
+                  >
+                    <span>✓</span>
+                    <span>{isUpdating ? 'Updating...' : 'Accept Order'}</span>
+                  </button>
+                )}
+                {(order.isScheduled || order.statusGroup === 'PREORDERED') && (
+                  <button
+                    type="button"
+                    disabled={isUpdating || (isShiftOpen === false && Boolean(onSettleOrder && !isAlreadyPaidOrSettled))}
+                    onClick={() => handleStatusChange('completed')}
+                    className={`px-4 py-2.5 disabled:opacity-50 rounded-xl text-xs font-black transition shadow-lg flex items-center gap-1.5 ${
+                      onSettleOrder && !isAlreadyPaidOrSettled
+                        ? isShiftOpen === false
+                          ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                          : 'bg-amber-500 hover:bg-amber-400 shadow-amber-500/30 text-slate-950 cursor-pointer'
+                        : 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/30 text-slate-900 cursor-pointer'
+                    }`}
+                  >
+                    <span>{onSettleOrder && !isAlreadyPaidOrSettled ? (isShiftOpen === false ? '🔒' : '💳') : '✅'}</span>
+                    <span>{isUpdating ? 'Opening...' : onSettleOrder && !isAlreadyPaidOrSettled ? (isShiftOpen === false ? 'Shift Closed (Settle Disabled)' : 'Settle & Pay') : 'Complete & Close'}</span>
+                  </button>
+                )}
+              </>
             )}
 
             {order.statusGroup === 'CONFIRMED' && onStatusUpdate && (
-              <button
-                type="button"
-                disabled={isUpdating}
-                onClick={() => handleStatusChange('preparing')}
-                className="px-5 py-2.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-slate-900 rounded-xl text-xs font-black transition shadow-lg shadow-purple-600/30 flex items-center gap-1.5"
-              >
-                <span>🍳</span>
-                <span>{isUpdating ? 'Updating...' : 'Start Preparing'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={isUpdating}
+                  onClick={() => handleStatusChange('preparing')}
+                  className="px-5 py-2.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-slate-900 rounded-xl text-xs font-black transition shadow-lg shadow-purple-600/30 flex items-center gap-1.5"
+                >
+                  <span>🍳</span>
+                  <span>{isUpdating ? 'Updating...' : 'Start Preparing'}</span>
+                </button>
+                {order.isScheduled && (
+                  <button
+                    type="button"
+                    disabled={isUpdating || (isShiftOpen === false && Boolean(onSettleOrder && !isAlreadyPaidOrSettled))}
+                    onClick={() => handleStatusChange('completed')}
+                    className={`px-4 py-2.5 disabled:opacity-50 rounded-xl text-xs font-black transition shadow-lg flex items-center gap-1.5 ${
+                      onSettleOrder && !isAlreadyPaidOrSettled
+                        ? isShiftOpen === false
+                          ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                          : 'bg-amber-500 hover:bg-amber-400 shadow-amber-500/30 text-slate-950 cursor-pointer'
+                        : 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/30 text-slate-900 cursor-pointer'
+                    }`}
+                  >
+                    <span>{onSettleOrder && !isAlreadyPaidOrSettled ? (isShiftOpen === false ? '🔒' : '💳') : '✅'}</span>
+                    <span>{isUpdating ? 'Opening...' : onSettleOrder && !isAlreadyPaidOrSettled ? (isShiftOpen === false ? 'Shift Closed (Settle Disabled)' : 'Settle & Pay') : 'Complete & Close'}</span>
+                  </button>
+                )}
+              </>
             )}
 
             {order.statusGroup === 'PREPARING' && onStatusUpdate && (
@@ -747,18 +821,18 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={isUpdating || (isShiftOpen === false && Boolean(onSettleOrder && order.paymentStatus !== 'paid' && order.paymentStatus !== 'paid_legacy'))}
+                  disabled={isUpdating || (isShiftOpen === false && Boolean(onSettleOrder && !isAlreadyPaidOrSettled))}
                   onClick={() => handleStatusChange('completed')}
                   className={`px-4 py-2.5 disabled:opacity-50 text-slate-900 rounded-xl text-xs font-black transition shadow-lg flex items-center gap-1.5 ${
-                    onSettleOrder && order.paymentStatus !== 'paid' && order.paymentStatus !== 'paid_legacy'
+                    onSettleOrder && !isAlreadyPaidOrSettled
                       ? isShiftOpen === false
                         ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
                         : 'bg-amber-500 hover:bg-amber-400 shadow-amber-500/30 text-slate-950 cursor-pointer'
                       : 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/30 cursor-pointer'
                   }`}
                 >
-                  <span>{onSettleOrder && order.paymentStatus !== 'paid' && order.paymentStatus !== 'paid_legacy' ? (isShiftOpen === false ? '🔒' : '💳') : '✅'}</span>
-                  <span>{isUpdating ? 'Opening...' : onSettleOrder && order.paymentStatus !== 'paid' && order.paymentStatus !== 'paid_legacy' ? (isShiftOpen === false ? 'Shift Closed (Settle Disabled)' : 'Settle & Pay') : 'Complete & Close'}</span>
+                  <span>{onSettleOrder && !isAlreadyPaidOrSettled ? (isShiftOpen === false ? '🔒' : '💳') : '✅'}</span>
+                  <span>{isUpdating ? 'Opening...' : onSettleOrder && !isAlreadyPaidOrSettled ? (isShiftOpen === false ? 'Shift Closed (Settle Disabled)' : 'Settle & Pay') : 'Complete & Close'}</span>
                 </button>
               </>
             )}
@@ -766,18 +840,18 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             {order.statusGroup === 'READY' && onStatusUpdate && (
               <button
                 type="button"
-                disabled={isUpdating || (isShiftOpen === false && Boolean(onSettleOrder && order.paymentStatus !== 'paid' && order.paymentStatus !== 'paid_legacy'))}
+                disabled={isUpdating || (isShiftOpen === false && Boolean(onSettleOrder && !isAlreadyPaidOrSettled))}
                 onClick={() => handleStatusChange('completed')}
                 className={`px-5 py-2.5 disabled:opacity-50 rounded-xl text-xs font-black transition shadow-lg flex items-center gap-1.5 ${
-                  onSettleOrder && order.paymentStatus !== 'paid' && order.paymentStatus !== 'paid_legacy'
+                  onSettleOrder && !isAlreadyPaidOrSettled
                     ? isShiftOpen === false
                       ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
                       : 'bg-amber-500 hover:bg-amber-400 shadow-amber-500/30 text-slate-950 cursor-pointer'
                     : 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/30 text-slate-900 cursor-pointer'
                 }`}
               >
-                <span>{onSettleOrder && order.paymentStatus !== 'paid' && order.paymentStatus !== 'paid_legacy' ? (isShiftOpen === false ? '🔒' : '💳') : '✅'}</span>
-                <span>{isUpdating ? 'Opening...' : onSettleOrder && order.paymentStatus !== 'paid' && order.paymentStatus !== 'paid_legacy' ? (isShiftOpen === false ? 'Shift Closed (Settle Disabled)' : 'Settle & Pay') : 'Complete & Close'}</span>
+                <span>{onSettleOrder && !isAlreadyPaidOrSettled ? (isShiftOpen === false ? '🔒' : '💳') : '✅'}</span>
+                <span>{isUpdating ? 'Opening...' : onSettleOrder && !isAlreadyPaidOrSettled ? (isShiftOpen === false ? 'Shift Closed (Settle Disabled)' : 'Settle & Pay') : 'Complete & Close'}</span>
               </button>
             )}
 

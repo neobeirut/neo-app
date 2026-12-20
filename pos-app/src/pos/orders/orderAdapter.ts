@@ -61,7 +61,7 @@ export interface FlowPosOrder {
   discountAmount: number;
   totalAmount: number;
   paymentMethod: string;
-  paymentStatus: 'paid' | 'unpaid' | 'partially_paid' | 'refunded' | 'partially_refunded' | 'paid_legacy' | string;
+  paymentStatus: 'paid' | 'on_account' | 'unpaid' | 'partially_paid' | 'refunded' | 'partially_refunded' | 'paid_legacy' | string;
   amountPaid: number;
   amountRefunded: number;
   netPaid: number;
@@ -268,13 +268,15 @@ export function adaptOvrloadOrder(raw: any, slaConfig: SlaConfig = DEFAULT_SLA_C
     }
   }
 
-  const statusGroup: StatusGroup = (
-    isScheduled &&
-    baseStatusGroup !== 'COMPLETED' &&
-    baseStatusGroup !== 'CANCELLED' &&
-    baseStatusGroup !== 'READY'
-  )
-    ? 'PREORDERED'
+  const isTerminalOrReady =
+    baseStatusGroup === 'COMPLETED' ||
+    baseStatusGroup === 'CANCELLED' ||
+    baseStatusGroup === 'READY';
+
+  const statusGroup: StatusGroup = (isScheduled && !isTerminalOrReady)
+    ? (isFutureSched
+        ? 'PREORDERED'
+        : (scheduledFor ? 'PREPARING' : (baseStatusGroup === 'NEW' ? 'PREORDERED' : baseStatusGroup)))
     : baseStatusGroup;
 
   const rawItems = raw.items || raw.pos_order_items || [];
@@ -331,24 +333,41 @@ export function adaptOvrloadOrder(raw: any, slaConfig: SlaConfig = DEFAULT_SLA_C
   const amtRemaining = Math.max(0, totAmt - amtPaid);
 
   const isExplicitAdvance =
-    Boolean(raw.special_instructions && raw.special_instructions.includes('PAID_IN_ADVANCE')) ||
+    Boolean(raw.special_instructions && String(raw.special_instructions).includes('PAID_IN_ADVANCE')) ||
+    Boolean(raw.scheduled_notes && String(raw.scheduled_notes).includes('PAID_IN_ADVANCE')) ||
+    Boolean(raw.scheduled_note && String(raw.scheduled_note).includes('PAID_IN_ADVANCE')) ||
     raw.status === 'paid_in_advance';
 
-  const isPaidInAdvance = isExplicitAdvance || (raw.status === 'paid' && !isCompleted);
+  const hasSettlementRecord =
+    Boolean(raw.completed_at) ||
+    Boolean(raw.invoice_number);
+
+  const isPaidInAdvance =
+    isExplicitAdvance ||
+    ((raw.status === 'paid' || hasSettlementRecord) && !isCompleted && statusGroup !== 'CANCELLED');
 
   const isBillRequested =
     raw.status === 'bill_requested' ||
     Boolean(raw.bill_requested_at) ||
     Boolean(raw.special_instructions && raw.special_instructions.includes('[BILL_PRINTED]'));
 
+  const pmLower = String(raw.payment_method || '').trim().toLowerCase();
+  const isOnAccountOrder =
+    !pmLower.includes('card') &&
+    !pmLower.includes('visa') &&
+    !pmLower.includes('master') &&
+    (pmLower.includes('account') || pmLower === 'credit' || pmLower === 'on credit' || pmLower === 'on_credit' || pmLower === 'client credit');
+
   let pStatus = 'unpaid';
   if (rawPayStatus === 'REFUNDED') {
     pStatus = 'refunded';
   } else if (rawPayStatus === 'PARTIALLY_REFUNDED') {
     pStatus = 'partially_refunded';
+  } else if (isOnAccountOrder) {
+    pStatus = 'on_account';
   } else if (rawPayStatus === 'PARTIALLY_PAID') {
     pStatus = 'partially_paid';
-  } else if (rawPayStatus === 'PAID' || isPaidInAdvance) {
+  } else if (rawPayStatus === 'PAID' || isPaidInAdvance || (hasSettlementRecord && statusGroup !== 'CANCELLED')) {
     pStatus = 'paid';
   } else if (isCompleted || ['Toters', 'NokNok'].includes(channel)) {
     // Legacy completed orders without explicit new ledger rows

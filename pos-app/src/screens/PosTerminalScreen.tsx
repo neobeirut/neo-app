@@ -1,4 +1,4 @@
-import { loadPreparingOrders } from '../pos/services/preparingOrders';
+import { loadPreparingOrders, isFutureScheduled } from '../pos/services/preparingOrders';
 import { restoreModifiers } from '../pos/services/posInventory';
 import InventorySyncNotice from '../pos/components/InventorySyncNotice';
 
@@ -99,6 +99,7 @@ import { IncomingCallPopup, type IncomingCallOrderSelection } from "../pos/compo
 import { Customer360Drawer, type Customer360OrderStartPayload, type RepeatOrderResult } from "../pos/components/Customer360Drawer";
 import type { Customer360Address, Customer360Order } from "../pos/services/customer360Service";
 import { CustomerRequestsModal } from "../pos/components/CustomerRequestsModal";
+import { AccountDuesModal } from "../pos/components/AccountDuesModal";
 import { DailyDeadlineReminderModal } from "../pos/components/DailyDeadlineReminderModal";
 import {
   listCustomerRequests,
@@ -750,6 +751,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
 
   const [auditShiftTarget, setAuditShiftTarget] = useState<ShiftCashRecord | null>(null);
   const [isDailyPaymentsModalOpen, setIsDailyPaymentsModalOpen] = useState(false);
+  const [isAccountDuesModalOpen, setIsAccountDuesModalOpen] = useState(false);
   const [isSupplierInvoicesModalOpen, setIsSupplierInvoicesModalOpen] = useState(false);
   const [isConceptCashModalOpen, setIsConceptCashModalOpen] = useState(false);
   const [terminalHandoverOrder, setTerminalHandoverOrder] = useState<any | null>(null);
@@ -1433,6 +1435,31 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     const min = String(d.getMinutes()).padStart(2, '0');
     setScheduledOrderDate(`${yyyy}-${mm}-${dd}`);
     setScheduledOrderTime(`${hh}:${min}`);
+  };
+
+  const buildScheduledForIso = (dateStr: string, timeStr: string): string | undefined => {
+    const cleanDate = (dateStr || "").trim();
+    const cleanTime = (timeStr || "").trim();
+    const mDate = cleanDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!mDate) return cleanTime ? `${cleanDate} ${cleanTime}`.trim() || undefined : (cleanDate || undefined);
+    const [, yStr, mStr, dStr] = mDate;
+    let hh = 0;
+    let mm = 0;
+    const mTime = cleanTime.match(/^(\d{1,2}):(\d{2})/);
+    if (mTime) {
+      hh = Number(mTime[1]);
+      mm = Number(mTime[2]);
+    }
+    const localDt = new Date(Number(yStr), Number(mStr) - 1, Number(dStr), hh, mm, 0, 0);
+    if (isNaN(localDt.getTime())) return undefined;
+    const tzOffsetMins = -localDt.getTimezoneOffset();
+    const sign = tzOffsetMins >= 0 ? "+" : "-";
+    const absMins = Math.abs(tzOffsetMins);
+    const offH = String(Math.floor(absMins / 60)).padStart(2, "0");
+    const offM = String(absMins % 60).padStart(2, "0");
+    const hhPad = String(hh).padStart(2, "0");
+    const mmPad = String(mm).padStart(2, "0");
+    return `${yStr}-${mStr}-${dStr}T${hhPad}:${mmPad}:00${sign}${offH}:${offM}`;
   };
 
   const formatScheduledTimeDisplay = (dateStr: string, timeStr: string) => {
@@ -2611,7 +2638,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         const nonTableOrders = rows.filter((r: any) => {
           const hasTableLabel = typeof r.table_label === 'string' && r.table_label.trim().length > 0;
           const status = String(r.status || '').toLowerCase();
-          return !hasTableLabel && status !== 'occupied' && status !== 'bill_requested';
+          return !hasTableLabel && status !== 'occupied' && status !== 'bill_requested' && !isFutureScheduled(r);
         });
         if (!cancelled) setPreparingOrderCount(nonTableOrders.length);
       } catch { if (!cancelled) setPreparingOrderCount(null); }
@@ -2932,6 +2959,22 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     }
   };
 
+  const isOrderAlreadySettled = (o: any, adapted?: any): boolean => {
+    if (!o && !adapted) return false;
+    const rawStatus = String(o?.status || adapted?.rawStatus || '').toLowerCase();
+    const statusGroup = String(adapted?.statusGroup || o?.status_group || '').toUpperCase();
+    if (statusGroup === 'CANCELLED' || ['cancelled', 'canceled', 'voided'].includes(rawStatus)) return false;
+    if (statusGroup === 'COMPLETED' || ['completed', 'paid', 'paid_in_advance', 'closed', 'delivered'].includes(rawStatus)) return true;
+    const payStatus = String(adapted?.paymentStatus || o?.payment_status || '').toLowerCase();
+    if (payStatus === 'paid' || payStatus === 'paid_legacy') return true;
+    if (adapted?.isPaidInAdvance) return true;
+    if (o?.completed_at || o?.invoice_number) return true;
+    if (o?.special_instructions && String(o.special_instructions).includes('PAID_IN_ADVANCE')) return true;
+    if (o?.scheduled_notes && String(o.scheduled_notes).includes('PAID_IN_ADVANCE')) return true;
+    if (o?.scheduled_note && String(o.scheduled_note).includes('PAID_IN_ADVANCE')) return true;
+    return false;
+  };
+
   const loadOrderToTicket = (o, defaultChannel = "WhatsApp") => {
     if (!o) return;
     const isOrderCancelled =
@@ -2939,6 +2982,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       String(o.status_group || '').toUpperCase() === 'CANCELLED';
     if (isOrderCancelled) {
       alert("This order is canceled and cannot be edited or modified.");
+      return;
+    }
+    if (isOrderAlreadySettled(o)) {
+      alert("🔒 This order has already been paid and settled and cannot be edited or settled again. Please create a new order for any additional items.");
       return;
     }
     setEditingOrderId(o.id);
@@ -2965,13 +3012,15 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     }
     setSelectedChannel(channel);
 
-    // 2. Load order type (delivery vs pickup vs dine_in)
-    const isDineIn = (o.order_type || "").toLowerCase() === "dine_in" || Boolean(o.table_label);
-    const isPickup = (o.order_type || "").toLowerCase() === "pickup" || (!o.delivery_address && (o.order_type || "").toLowerCase() !== "delivery");
-    setOrderType(isDineIn ? "dine_in" : (isPickup ? "pickup" : "delivery"));
-
-    // 3. Load delivery fee
+    // 2. Load order type (delivery vs pickup vs dine_in) & delivery fee
     const fee = o.delivery_fee !== undefined && o.delivery_fee !== null ? Number(o.delivery_fee) : 0;
+    const isDineIn = (o.order_type || "").toLowerCase() === "dine_in" || Boolean(o.table_label);
+    const isDelivery = !isDineIn && (
+      (o.order_type || "").toLowerCase() === "delivery" ||
+      fee > 0 ||
+      (Boolean(o.delivery_address) && (o.order_type || "").toLowerCase() !== "pickup")
+    );
+    setOrderType(isDineIn ? "dine_in" : (isDelivery ? "delivery" : "pickup"));
     setDeliveryFee(fee);
 
     // 4. Map ticket items
@@ -3047,10 +3096,26 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       const displayStr = String(o.scheduled_time_display || "").trim();
       const isDateOnlyDisplay = /^\d{4}-\d{2}-\d{2}$/.test(displayStr);
       if (schedStr) {
-        const parts = String(schedStr).split(/[\sT]+/);
-        if (parts[0]) setScheduledOrderDate(parts[0]);
-        const rawTimePart = parts[1] ? parts[1].slice(0, 5) : "";
-        setScheduledOrderTime((rawTimePart && !(isDateOnlyDisplay && rawTimePart === "00:00")) ? rawTimePart : "");
+        const trimmedSched = String(schedStr).trim();
+        const hasTz = /T\d{2}:\d{2}.*(Z|[+-]\d{2}:?\d{2})$/i.test(trimmedSched);
+        if (hasTz) {
+          const dt = new Date(trimmedSched);
+          if (!isNaN(dt.getTime())) {
+            const yyyy = dt.getFullYear();
+            const mm = String(dt.getMonth() + 1).padStart(2, '0');
+            const dd = String(dt.getDate()).padStart(2, '0');
+            const hh = String(dt.getHours()).padStart(2, '0');
+            const min = String(dt.getMinutes()).padStart(2, '0');
+            setScheduledOrderDate(`${yyyy}-${mm}-${dd}`);
+            const rawTimePart = `${hh}:${min}`;
+            setScheduledOrderTime((!(isDateOnlyDisplay && rawTimePart === "00:00")) ? rawTimePart : "");
+          }
+        } else {
+          const parts = trimmedSched.split(/[\sT]+/);
+          if (parts[0]) setScheduledOrderDate(parts[0]);
+          const rawTimePart = parts[1] ? parts[1].slice(0, 5) : "";
+          setScheduledOrderTime((rawTimePart && !(isDateOnlyDisplay && rawTimePart === "00:00")) ? rawTimePart : "");
+        }
       } else {
         setScheduledOrderDate(getTodayLocalIsoDate());
         setScheduledOrderTime("");
@@ -5107,7 +5172,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
       const effScheduledNote = scheduleOverrides?.scheduledNote !== undefined ? scheduleOverrides.scheduledNote : scheduledOrderNote;
       const effIsScheduled = !activeTableContext && isScheduleSpecified(effScheduledDate, effScheduledTime);
       const effScheduledFor = effIsScheduled
-        ? (effScheduledTime ? `${effScheduledDate} ${effScheduledTime}` : effScheduledDate)
+        ? buildScheduledForIso(effScheduledDate, effScheduledTime)
         : undefined;
       const effScheduledDisplay = effIsScheduled
         ? formatScheduledTimeDisplay(effScheduledDate, effScheduledTime)
@@ -5137,7 +5202,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         waiter_reference: activeTableContext ? (activeTableContext.waiterName || user?.name) : (activeCashier?.name || user?.name),
         cashierName: activeCashier?.name || user?.name || "Cashier",
         orderSource: selectedChannel || "POS",
-        paymentMethod: selectedPaymentMethod || "Cash USD",
+        paymentMethod: hasStaffMealItem ? "On Account" : (selectedPaymentMethod || "Cash USD"),
         payment_status: "pending",
         customerName: resolvedCustomerName,
         customerPhone: resolvedCustomerPhone,
@@ -5147,7 +5212,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         company_mof: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyMof.trim() || undefined) : undefined,
         company_address: billingType === 'company' && customerCompanyName.trim() ? (customerCompanyAddress.trim() || undefined) : undefined,
         deliveryAddress,
-        status: isDineIn ? "held" : "preparing",
+        status: isDineIn ? "held" : (effIsScheduled ? "pending" : "preparing"),
         subtotal,
         deliveryFee: (!isDineIn && orderType === "delivery") ? (Number(deliveryFee) || 0) : 0,
         discountAmount,
@@ -5414,7 +5479,7 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     const effPayScheduledNote = hasStaffMealItem ? "" : (paymentDetails?.scheduledOrderNote !== undefined ? paymentDetails.scheduledOrderNote : scheduledOrderNote);
     const effPayIsScheduled = !isDineInOrder && !hasStaffMealItem && isScheduleSpecified(effPayScheduledDate, effPayScheduledTime);
     const effPayScheduledFor = effPayIsScheduled
-      ? (effPayScheduledTime ? `${effPayScheduledDate} ${effPayScheduledTime}` : effPayScheduledDate)
+      ? buildScheduledForIso(effPayScheduledDate, effPayScheduledTime)
       : undefined;
     const effPayScheduledDisplay = effPayIsScheduled
       ? formatScheduledTimeDisplay(effPayScheduledDate, effPayScheduledTime)
@@ -5475,9 +5540,12 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
     const isNoknokOrder = effectiveChannel === 'NokNok' || (actualPaymentMethod || '').toLowerCase().includes('nok');
     const isAggregatorOrder = isTotersOrder || isNoknokOrder;
     const finalOrderStatus = isAggregatorOrder ? "preparing" : ((!isDineIn && (isAdvance || effPayIsScheduled)) ? "paid" : "completed");
+    const cleanedPayScheduledNote = effPayScheduledNote
+      ? effPayScheduledNote.replace(/\[PAID_IN_ADVANCE\]/gi, "").trim()
+      : "";
     const advanceInstructions = [
       isAdvance ? "[PAID_IN_ADVANCE]" : "",
-      effPayScheduledNote ? effPayScheduledNote.trim() : "",
+      cleanedPayScheduledNote,
     ].filter(Boolean).join(" ").trim() || undefined;
 
     const effectiveBranchId = currentBranchId || commerceBranchLink?.flow_branch_id;
@@ -6483,12 +6551,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                     alert("This order is canceled and cannot be edited or modified.");
                     return;
                   }
-                  const isOrderCompleted =
-                    order.statusGroup === 'COMPLETED' ||
-                    ['completed', 'paid', 'closed', 'delivered'].includes(String(order.rawStatus || '').toLowerCase()) ||
-                    ['completed', 'paid', 'closed', 'delivered'].includes(String(order.rawOrder?.status || '').toLowerCase());
-                  if (isOrderCompleted) {
-                    alert("This order is already completed and cannot be edited or modified. Use Reprint Receipt to print a copy.");
+                  if (isOrderAlreadySettled(order.rawOrder, order)) {
+                    alert("🔒 This order has already been paid and settled and cannot be edited or modified. Please create a new order for any additional items.");
                     return;
                   }
                   loadOrderToTicket(order.rawOrder, order.channel);
@@ -6588,12 +6652,8 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                     alert("This order is canceled and cannot be settled.");
                     return;
                   }
-                  const isOrderCompleted =
-                    order.statusGroup === 'COMPLETED' ||
-                    ['completed', 'paid', 'closed', 'delivered'].includes(String(order.rawStatus || '').toLowerCase()) ||
-                    ['completed', 'paid', 'closed', 'delivered'].includes(String(order.rawOrder?.status || '').toLowerCase());
-                  if (isOrderCompleted) {
-                    alert("This order is already completed and cannot be closed again.");
+                  if (isOrderAlreadySettled(order.rawOrder, order)) {
+                    alert("🔒 This order has already been paid and settled and cannot be settled again.");
                     return;
                   }
                   if (!isShiftOpen) {
@@ -9807,6 +9867,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         onRefresh={() => refreshCustomerRequestsAndReminders()}
         onOpenPreOrder={(po) => {
           setIsDailyReminderOpen(false);
+          if (isOrderAlreadySettled(po.rawOrder)) {
+            setPosActiveView('orders');
+            return;
+          }
           setPosActiveView('sell');
           loadOrderToTicket(po.rawOrder, po.order_source || 'POS');
         }}
@@ -9919,6 +9983,23 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
         systemExchangeRate={exchangeRate}
         restaurantId={currentRestaurantId}
         conceptId={workspaceState.activeConcept.id}
+        isShiftOpen={isShiftOpen}
+      />
+
+      {/* ON ACCOUNT DUES & SETTLEMENTS (collect client / staff meal balances) */}
+      <AccountDuesModal
+        isOpen={isAccountDuesModalOpen}
+        onClose={() => setIsAccountDuesModalOpen(false)}
+        restaurantId={currentRestaurantId}
+        branchId={currentBranchId || commerceBranchLink?.flow_branch_id}
+        branchName={currentBranchName || commerceBranchLink?.flow_branch_name || user?.branch || "Cloud Kitchen"}
+        conceptId={workspaceState.activeConcept.id}
+        shiftId={activeShift?.id || null}
+        shiftLabel={activeShift?.shift || 'AM'}
+        shiftDate={activeShift?.date ? String(activeShift.date).slice(0, 10) : undefined}
+        exchangeRate={exchangeRate}
+        cashierName={activeCashier?.name || user?.name || "Cashier"}
+        cashierId={activeCashier?.id || user?.id || null}
         isShiftOpen={isShiftOpen}
       />
 
@@ -10362,6 +10443,20 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 <span className="text-2xl group-hover:scale-110 transition-transform">📝</span>
                 <span className="font-extrabold text-xs text-slate-800 group-hover:text-slate-950">Daily Payments</span>
                 <span className="text-[10px] text-slate-500">Payouts & Cash In/Out</span>
+              </button>
+
+              {/* On Account Dues — collect client / staff meal balances */}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsFeaturesModalOpen(false);
+                  setIsAccountDuesModalOpen(true);
+                }}
+                className="p-3 rounded-2xl bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-300 flex flex-col items-center justify-center gap-1 text-center transition active:scale-95 group cursor-pointer shadow-xs"
+              >
+                <span className="text-2xl group-hover:scale-110 transition-transform">💰</span>
+                <span className="font-extrabold text-xs text-slate-800 group-hover:text-slate-950">Account Dues</span>
+                <span className="text-[10px] text-slate-500">Collect On Account Payments</span>
               </button>
 
               {/* POS System & Receipt Settings (Admin Only) */}
