@@ -87,6 +87,7 @@ import {
 } from "../pos/components/PosSupervisorAuthModal";
 import { TableTransferModal } from "../pos/components/TableTransferModal";
 import { ConceptWorkspaceSwitcher } from "../pos/components/ConceptWorkspaceSwitcher";
+import FullscreenToggleButton from "../pos/components/FullscreenToggleButton";
 import { exitPosFullscreen } from "../pos/utils/fullscreenLock";
 import { usePosAutoFit } from "../pos/hooks/usePosAutoFit";
 import { posWorkspaceService, KNOWN_CONCEPT_PROFILES, type TerminalWorkspaceState } from "../pos/services/posWorkspaceService";
@@ -6421,6 +6422,10 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 <span>👤</span>
                 <span className="hidden xl:inline max-w-[90px] truncate">{activeCashier?.name || user?.name || 'User'}</span>
               </button>
+              <FullscreenToggleButton
+                compact
+                className="px-1.5 sm:px-2 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 hover:text-slate-950 border border-slate-300 text-xs font-bold flex items-center justify-center cursor-pointer transition shadow-xs active:scale-95"
+              />
             </div>
 
             {/* Background Sync Pill */}
@@ -10438,6 +10443,35 @@ export default function PosTerminalScreen({ user, onExit }: PosTerminalScreenPro
                 <span className="text-2xl group-hover:scale-110 transition-transform">💰</span>
                 <span className="font-extrabold text-xs text-slate-800 group-hover:text-slate-950">Account Dues</span>
                 <span className="text-[10px] text-slate-500">Collect On Account Payments</span>
+              </button>
+
+              {/* Full Screen Toggle */}
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const doc = document as any;
+                    const fsEl = doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement;
+                    if (fsEl) {
+                      (window as any).__posManualExitFullscreen = true;
+                      if (doc.exitFullscreen) await doc.exitFullscreen();
+                      else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+                    } else {
+                      (window as any).__posManualExitFullscreen = false;
+                      const root = document.documentElement as any;
+                      if (root.requestFullscreen) await root.requestFullscreen({ navigationUI: 'hide' });
+                      else if (root.webkitRequestFullscreen) await root.webkitRequestFullscreen();
+                    }
+                  } catch (err) {
+                    console.warn('Fullscreen toggle failed:', err);
+                  }
+                  setIsFeaturesModalOpen(false);
+                }}
+                className="p-3 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 flex flex-col items-center justify-center gap-1 text-center transition active:scale-95 group cursor-pointer shadow-xs"
+              >
+                <span className="text-2xl group-hover:scale-110 transition-transform">⛶</span>
+                <span className="font-extrabold text-xs text-slate-800 group-hover:text-slate-950">Full Screen</span>
+                <span className="text-[10px] text-slate-500">Enter / Exit Fullscreen</span>
               </button>
 
               {/* POS System & Receipt Settings (Admin Only) */}
